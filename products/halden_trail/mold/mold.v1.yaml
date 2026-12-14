@@ -1,0 +1,107 @@
+# Mold: Halden Trail refund desk. The source the app is built from.
+# Every entry with `source: default` is OUR decision, made where nobody answered.
+# Ask the named persona and replace with `source: answered` + quote + asked_at.
+product: halden-trail-refund-desk
+mold_version: 1
+policy_version: 1
+
+success:
+  routine_closed_without_person: ">= 70%"   # rosa
+  policy_breaches: 0                         # rosa
+
+money:
+  currency: USD
+  prices_include_tax: true
+  refund_destination: original_payment_method   # tomas
+  approval_channel: "#refund-approvals"         # sam
+  test_mode_only: true                          # sam
+
+open_questions:
+  - id: Q-R11-count
+    ask: rosa
+    question: >-
+      For "more than 3 returns by the same customer in the last 90 days", does the
+      return in the current ticket count toward the 3, or only earlier returns?
+    default: {current_counts: false, rule: "prior_returns_90d > 3 -> hand to person"}
+    why_default: "Matches E10 (4 prior returns -> hand). Counting the current one would also hand off customers with exactly 3 prior."
+    source: default
+
+  - id: Q-R5-mixed
+    ask: tomas
+    question: >-
+      If one return has some items that were our error (wrong, damaged, defective)
+      and some that the customer just changed their mind about, do we waive the $8
+      label fee, charge it, or split it? And is the original shipping fee refunded?
+    default: {label_fee: charge_once, shipping_fee_refunded: false}
+    why_default: "Conservative: never pays out more than the policy clearly allows. An under-refund can be fixed later; a policy breach cannot."
+    source: default
+
+  - id: Q-R10-scope
+    ask: tomas
+    question: >-
+      Does the $250 approval limit apply to each refund or credit on its own, or to
+      the total paid out on one ticket when it has several items?
+    default: {scope: per_ticket_total}
+    why_default: "Conservative: stops splitting one large ticket into several refunds that each fall under the limit."
+    source: default
+
+  - id: Q-R7-R12-order
+    ask: ivy
+    question: >-
+      When an incomplete kit part is returned, do we first price the part by the
+      kit rule (R12) and then take 15% off (R7), or the other way round?
+    default: {order: [R12_part_price, R7_minus_15pct, R6_cap, R5_label_once_per_return]}
+    why_default: "R7 is a deduction 'on that item', so the item's price (R12) must exist first. The two orders give the same amount anyway (multiplication commutes); only rounding differs."
+    source: default
+
+  - id: Q-holiday-window
+    ask: rosa
+    question: >-
+      For the holiday policy, is an order delivered on exactly Nov 15 or exactly
+      Dec 31 inside the 45-day window? Is it the delivery date that counts?
+    default: {inclusive_start: true, inclusive_end: true, keyed_on: delivery_date}
+    why_default: "The natural reading of 'from November 15 to December 31'."
+    source: default
+
+  - id: Q-rounding
+    ask: tomas
+    question: "How do we round cents when a kit-part price or a percentage is not a whole cent?"
+    default: {mode: half_up, when: "per line, before the label fee"}
+    why_default: "Reproduces E9: 120*60/140 = 51.428... -> 51.43, minus 8 = 43.43."
+    source: default
+
+  - id: Q-timezone
+    ask: sam
+    question: "Which timezone decides the delivery date and today's date when counting return days?"
+    default: {tz: UTC, day_count: "calendar_date(virtual_now) - delivery_date"}
+    why_default: "Sim Hours virtual_now is UTC. Denver (America/Denver) would shift late-evening tickets by a day."
+    source: default
+
+  - id: Q-wrong-item
+    ask: ivy
+    question: "When we shipped the wrong item, do we send the right one first, or refund straight away? Does the 30-day window apply?"
+    default: {flow: offer_correct_item_first_then_refund, window_days: 365, label: free, shipping_refunded: true}
+    why_default: "Our error, so treated like R3: free label (R5), replacement first."
+    source: default
+
+  - id: Q-used-not-defective
+    ask: ivy
+    question: "An item that has been used but is not defective, inside 30 days: decline, or pass to the team?"
+    default: {action: decline, cite: R1}
+    why_default: "R1 and R2 cover only unused items in original condition."
+    source: default
+
+  - id: Q-gift-late-bonus
+    ask: rosa
+    question: "Under the holiday policy, does a gift recipient returning on day 31-60 also get the 10% store-credit bonus?"
+    default: {bonus_applies: true}
+    why_default: "It is store credit for a late return, which is what the change order names."
+    source: default
+
+decisions:
+  - id: D1
+    what: "The LLM only fills a fixed intent schema; R1-R12 run as pure deterministic code."
+    why: "Same facts -> same decision. Instructions in ticket text have no field to land in."
+  - id: D2
+    what: "Money and approval calls are idempotent on refund|credit|approval:<ticket>:<line>."
+    why: "approval.decided arrives twice; requests are re-sent at the end of the shift under new request_ids."

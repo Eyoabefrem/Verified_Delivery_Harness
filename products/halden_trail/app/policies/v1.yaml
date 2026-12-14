@@ -1,0 +1,14 @@
+# Halden Trail returns policy, version 1 (brief, "The returns policy (version 1)").
+# Pure data: the engine reads this; a change order produces a new file, never a code edit.
+version: 1
+refund_window_days: 30          # R1 (day of delivery = day 0; day 30 inside)
+late_window_days: 60            # R2 (day 31..60 -> credit or exchange)
+defect_cover_days: 365          # R3
+label_fee: "8.00"               # R5, once per return, when not our error
+incomplete_deduction: "0.15"    # R7
+approval_limit: "250.00"        # R10, strictly above waits; exactly 250 does not
+approval_scope: per_ticket_total   # mold Q-R10-scope (default)
+max_returns_90d: 3              # R11: more than this many prior returns -> person
+mixed_fault_label: charge_once  # mold Q-R5-mixed (default)
+late_credit_bonus: "0"          # v2 adds 10%
+holiday: null                   # v2 adds the Nov 15 - Dec 31 window

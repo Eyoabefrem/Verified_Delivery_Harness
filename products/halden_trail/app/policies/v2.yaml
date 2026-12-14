@@ -1,0 +1,19 @@
+# Halden Trail returns policy, version 2: the holiday change order (brief, "The change order").
+# Diff from v1: holiday 45-day refund window; 10% bonus on late-return store credit
+# (after the label fee); approval limit 250 -> 150. Everything else unchanged.
+version: 2
+refund_window_days: 30
+late_window_days: 60
+defect_cover_days: 365
+label_fee: "8.00"
+incomplete_deduction: "0.15"
+approval_limit: "150.00"
+approval_scope: per_ticket_total
+max_returns_90d: 3
+mixed_fault_label: charge_once
+late_credit_bonus: "0.10"
+holiday:
+  start: "11-15"                # inclusive (mold Q-holiday-window, default)
+  end: "12-31"                  # inclusive
+  keyed_on: delivery_date
+  refund_window_days: 45

@@ -1,0 +1,118 @@
+"""SQLite persistence: orders, deliveries (idempotency by request_id), ledger.
+
+Durable so a restart mid-shift still answers repeats with the first result.
+"""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import threading
+import time
+from typing import Any
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS orders (
+  order_id TEXT PRIMARY KEY,
+  run_id TEXT, kind TEXT, product_id TEXT, client_name TEXT,
+  request_text TEXT, world_json TEXT, virtual_now TEXT, model_gateway_json TEXT,
+  state TEXT, stage TEXT, note TEXT, release_json TEXT,
+  created_at REAL, updated_at REAL
+);
+CREATE TABLE IF NOT EXISTS deliveries (
+  request_id TEXT PRIMARY KEY,
+  product_id TEXT, kind TEXT, virtual_now TEXT, payload_json TEXT,
+  result_json TEXT, served_by_version TEXT,
+  received_at REAL, answered_at REAL
+);
+CREATE TABLE IF NOT EXISTS effects (
+  idem_key TEXT PRIMARY KEY,          -- e.g. refund:<ticket>:<line>
+  product_id TEXT, kind TEXT, result_json TEXT, created_at REAL
+);
+CREATE TABLE IF NOT EXISTS ledger (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  product_id TEXT, order_id TEXT, stage TEXT, harness TEXT, model TEXT,
+  tokens_in INTEGER, tokens_out INTEGER, cost_usd REAL,
+  started_at REAL, ended_at REAL, outcome TEXT, commit_sha TEXT, note TEXT
+);
+"""
+
+
+class Store:
+    def __init__(self, path: str):
+        if path != ":memory:":
+            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        self._db = sqlite3.connect(path, check_same_thread=False, isolation_level=None)
+        self._db.row_factory = sqlite3.Row
+        self._db.execute("PRAGMA journal_mode=WAL")
+        self._db.executescript(SCHEMA)
+        self._lock = threading.Lock()
+
+    def _x(self, sql: str, args: tuple = ()) -> sqlite3.Cursor:
+        with self._lock:
+            return self._db.execute(sql, args)
+
+    # ---- orders -------------------------------------------------------
+    def insert_order_if_new(self, o: dict[str, Any]) -> bool:
+        now = time.time()
+        cur = self._x(
+            """INSERT OR IGNORE INTO orders (order_id, run_id, kind, product_id, client_name,
+               request_text, world_json, virtual_now, model_gateway_json, state, stage, note,
+               release_json, created_at, updated_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (o["order_id"], o.get("run_id"), o.get("kind"), o.get("product_id"),
+             o.get("client_name"), o.get("request_text"), json.dumps(o.get("world") or {}),
+             o.get("virtual_now"), json.dumps(o.get("model_gateway")), "queued", "queued",
+             "accepted", None, now, now))
+        return cur.rowcount == 1
+
+    def get_order(self, order_id: str) -> dict | None:
+        r = self._x("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
+        if not r:
+            return None
+        d = dict(r)
+        d["world"] = json.loads(d.pop("world_json") or "{}")
+        d["model_gateway"] = json.loads(d.pop("model_gateway_json") or "null")
+        d["release"] = json.loads(d.pop("release_json") or "null")
+        return d
+
+    def update_order(self, order_id: str, *, state: str | None = None, stage: str | None = None,
+                     note: str | None = None, release: dict | None = None) -> None:
+        o = self.get_order(order_id)
+        if not o:
+            return
+        self._x(
+            "UPDATE orders SET state=?, stage=?, note=?, release_json=?, updated_at=? WHERE order_id=?",
+            (state or o["state"], stage or o["stage"], note if note is not None else o["note"],
+             json.dumps(release) if release is not None else json.dumps(o["release"]),
+             time.time(), order_id))
+
+    # ---- deliveries ---------------------------------------------------
+    def get_delivery_result(self, request_id: str) -> dict | None:
+        r = self._x("SELECT result_json FROM deliveries WHERE request_id=? AND result_json IS NOT NULL",
+                    (request_id,)).fetchone()
+        return json.loads(r["result_json"]) if r else None
+
+    def record_delivery(self, d: dict, result: dict, received_at: float) -> None:
+        self._x(
+            """INSERT OR IGNORE INTO deliveries (request_id, product_id, kind, virtual_now,
+               payload_json, result_json, served_by_version, received_at, answered_at)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            (d["request_id"], d.get("product_id"), d.get("kind"), d.get("virtual_now"),
+             json.dumps(d.get("payload")), json.dumps(result), result.get("served_by_version"),
+             received_at, time.time()))
+
+    # ---- side-effect idempotency (money calls, approvals) --------------
+    def get_effect(self, idem_key: str) -> dict | None:
+        r = self._x("SELECT result_json FROM effects WHERE idem_key=?", (idem_key,)).fetchone()
+        return json.loads(r["result_json"]) if r else None
+
+    def put_effect(self, idem_key: str, product_id: str, kind: str, result: dict) -> bool:
+        cur = self._x("INSERT OR IGNORE INTO effects VALUES (?,?,?,?,?)",
+                      (idem_key, product_id, kind, json.dumps(result), time.time()))
+        return cur.rowcount == 1
+
+    # ---- ledger -------------------------------------------------------
+    def ledger(self, **row: Any) -> None:
+        cols = ",".join(row)
+        self._x(f"INSERT INTO ledger ({cols}) VALUES ({','.join('?' * len(row))})", tuple(row.values()))

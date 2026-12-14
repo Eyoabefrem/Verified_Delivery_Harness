@@ -1,0 +1,25 @@
+[project]
+name = "verified-delivery-harness"
+version = "0.1.0"
+requires-python = ">=3.11"
+dependencies = [
+  "mcp>=1.9,<2",  # code uses the v1 FastMCP + streamablehttp_client APIs
+  "starlette",
+  "uvicorn[standard]",
+  "httpx",
+  "pyyaml",
+]
+
+[project.optional-dependencies]
+dev = ["pytest", "pytest-asyncio"]
+
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+include = ["harness*", "products*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+testpaths = ["tests"]
