@@ -118,6 +118,7 @@ class Intent:
     wants: str = "refund"                # refund|credit|exchange|replacement|unknown
     injury_or_safety: bool = False
     legal_threat: bool = False
+    payment_dispute: bool = False        # customer says they disputed the charge
     replacement_declined: bool = False
 
 
@@ -180,7 +181,7 @@ def decide(ctx: Context, intent: Intent, policy: Policy) -> Decision:
     order = ctx.order
 
     # R11 (needs order/customer).
-    if order.open_dispute:
+    if order.open_dispute or intent.payment_dispute:
         d.action, d.rules, d.reason = "hand_to_person", ["R11"], "open payment dispute"
         return d
     if ctx.prior_returns_90d > policy.max_returns_90d:
@@ -243,6 +244,8 @@ def _line(item: ReturnItem, order: Order, line: OrderLine, day: int, window: int
             _cite(rules, "R3")
             return out("decline")
         _cite(rules, *(("R3", "R5") if item.reason in DEFECT_REASONS else ("R5",)))
+        if line.final_sale:
+            _cite(rules, "R4")      # final sale, returnable only because it is defective
         if order.gift:
             _cite(rules, "R8")
             return out("credit", priced(full=True))

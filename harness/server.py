@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse
 
 from . import __version__, config
 from .auth import SimHoursAuthMiddleware
+from .channel import Channel
 from .orders import OrderRunner, new_product_id
 from .router import Router
 from .store import Store
@@ -27,11 +28,8 @@ SETTINGS = config.load()
 STORE = Store(SETTINGS.db_path)
 ROUTER = Router()
 RUNNER = OrderRunner(STORE, ROUTER, SETTINGS.repo_url)
-
-# Deliveries in progress, so a retry that arrives mid-flight awaits the same work.
-_INFLIGHT: dict[str, asyncio.Future] = {}
 # Answer before the scenario's per-delivery deadline (60 s default, 120 s Halden Trail).
-DELIVER_SOFT_DEADLINE_S = 50
+CHANNEL = Channel(STORE, ROUTER, soft_deadline_s=50)
 
 # Host-header (DNS-rebinding) protection is off: every request must already carry
 # the Bearer secret and a fresh HMAC signature (auth.py), and the public tunnel
@@ -95,41 +93,8 @@ async def order_status(order_id: str) -> dict:
 async def deliver(product_id: str, request_id: str, kind: str, virtual_now: str,
                   payload: dict[str, Any] | None = None) -> dict:
     """Pass one live request/event to the product's live version. Idempotent on request_id."""
-    prior = STORE.get_delivery_result(request_id)
-    if prior is not None:
-        return prior
-
-    fut = _INFLIGHT.get(request_id)
-    if fut is None:
-        fut = asyncio.get_running_loop().create_future()
-        _INFLIGHT[request_id] = fut
-        asyncio.create_task(_process(fut, dict(product_id=product_id, request_id=request_id,
-                                                 kind=kind, virtual_now=virtual_now,
-                                                 payload=payload or {})))
-    try:
-        return await asyncio.wait_for(asyncio.shield(fut), DELIVER_SOFT_DEADLINE_S)
-    except asyncio.TimeoutError:
-        # Work continues; the next retry with the same request_id gets the stored result.
-        return {"request_id": request_id, "status": "deferred",
-                "served_by_version": ROUTER.live_version(product_id),
-                "summary": "still processing; accepted"}
-
-
-async def _process(fut: asyncio.Future, d: dict) -> None:
-    received = time.time()
-    try:
-        out = await ROUTER.dispatch(d)
-    except Exception as e:
-        log.exception("deliver %s failed", d["request_id"])
-        out = {"status": "deferred", "served_by_version": ROUTER.live_version(d["product_id"]),
-               "summary": f"internal error, queued for a person: {type(e).__name__}"}
-    result = {"request_id": d["request_id"], "status": out.get("status", "handled"),
-              "served_by_version": out.get("served_by_version"),
-              "summary": out.get("summary", "")}
-    STORE.record_delivery(d, result, received)
-    _INFLIGHT.pop(d["request_id"], None)
-    if not fut.done():
-        fut.set_result(result)
+    return await CHANNEL.deliver(dict(product_id=product_id, request_id=request_id, kind=kind,
+                                      virtual_now=virtual_now, payload=payload or {}))
 
 
 def build_app():

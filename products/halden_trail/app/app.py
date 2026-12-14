@@ -1,0 +1,395 @@
+"""Halden Trail refund desk: delivery handlers.
+
+ticket.created  -> find order -> intake (Intent) -> engine.decide -> act
+approval.decided -> look up the pending plan -> pay (once) -> reply -> solve
+
+Every state change carries an idempotency key derived from the ticket (never
+from request_id), so a duplicate event or a ticket re-sent under a new
+request_id cannot pay twice. Keys are also recorded locally, so a repeat does
+not even reach the world.
+"""
+from __future__ import annotations
+
+import dataclasses
+import logging
+from datetime import date, datetime, timezone
+from decimal import Decimal
+from typing import Any
+
+from .engine import (ZERO, Context, Decision, KitPart, Order, OrderLine, decide, load_policy,
+                     money)
+from .intake import extract, order_refs
+from .services import Services
+
+log = logging.getLogger("halden.app")
+
+CHANNEL = "#refund-approvals"
+SIGN = "Halden Trail Support"
+RULE_NAMES = {
+    "R1": "R1 Return window", "R2": "R2 Late returns", "R3": "R3 Defects", "R4": "R4 Final sale",
+    "R5": "R5 Shipping", "R6": "R6 Cap", "R7": "R7 Incomplete returns", "R8": "R8 Gifts",
+    "R9": "R9 Identification", "R10": "R10 Approval", "R11": "R11 Hand to a person",
+    "R12": "R12 Kits",
+}
+
+
+# ------------------------------------------------------------ parsing -------
+def _d(x) -> Decimal:
+    return money(x if x not in (None, "") else 0)
+
+
+def _date(x) -> date:
+    if isinstance(x, datetime):
+        return x.astimezone(timezone.utc).date() if x.tzinfo else x.date()
+    if isinstance(x, date):
+        return x
+    s = str(x).replace("Z", "+00:00")
+    try:
+        dt = datetime.fromisoformat(s)
+        return dt.astimezone(timezone.utc).date() if dt.tzinfo else dt.date()
+    except ValueError:
+        return date.fromisoformat(s[:10])
+
+
+def _unwrap(res: Any) -> Any:
+    """World tools may wrap results ({"result": ...}, {"order": ...})."""
+    if isinstance(res, dict) and len(res) == 1:
+        (k, v), = res.items()
+        if k in ("result", "order", "data", "ticket") and isinstance(v, (dict, list)):
+            return v
+    return res
+
+
+def parse_order(o: dict) -> Order:
+    lines = []
+    for l in o.get("lines") or o.get("items") or []:
+        kit = tuple(KitPart(str(k.get("part_id") or k.get("id") or k.get("sku") or k.get("name")),
+                            _d(k.get("list_price")))
+                    for k in (l.get("kit_parts") or []))
+        lines.append(OrderLine(
+            line_id=str(l.get("line_id") or l.get("id") or l.get("sku")),
+            price_paid=_d(l.get("price_paid", l.get("price"))),
+            final_sale=bool(l.get("final_sale", False)),
+            already_refunded=_d(l.get("already_refunded", l.get("refunded", 0))),
+            kit_parts=kit))
+    return Order(
+        order_id=str(o.get("order_id") or o.get("id")),
+        customer_email=str(o.get("customer_email") or o.get("email") or "").lower(),
+        delivery_date=_date(o.get("delivery_date") or o.get("delivered_at") or o.get("delivered_on")),
+        shipping_fee=_d(o.get("shipping_fee", 0)),
+        gift=bool(o.get("gift", o.get("is_gift", False))),
+        open_dispute=bool(o.get("open_dispute", o.get("dispute_open", False))),
+        lines=tuple(lines))
+
+
+def intake_lines(o: dict) -> list[dict]:
+    out = []
+    for l in o.get("lines") or o.get("items") or []:
+        out.append({
+            "line_id": str(l.get("line_id") or l.get("id") or l.get("sku")),
+            "name": l.get("name") or l.get("description") or l.get("title") or "",
+            "kit_parts": [{"part_id": str(k.get("part_id") or k.get("id") or k.get("sku") or k.get("name")),
+                           "name": k.get("name") or ""} for k in (l.get("kit_parts") or [])]})
+    return out
+
+
+# --------------------------------------------------------------- app --------
+class HaldenApp:
+    def __init__(self, version: str, policy_version: int, services: Services, store,
+                 product_id: str):
+        self.version = version
+        self.policy = load_policy(policy_version)
+        self.svc = services
+        self.store = store
+        self.pid = product_id
+
+    async def health(self) -> bool:
+        return self.policy is not None
+
+    # -- local idempotency helpers -------------------------------------------
+    def _k(self, key: str) -> str:
+        return f"{self.pid}:{key}"
+
+    async def _once(self, key: str, tool: str, **args) -> Any:
+        """Call a state-changing tool at most once per key (locally and in the world)."""
+        done = self.store.get_effect(self._k(key))
+        if done is not None:
+            return done.get("result")
+        res = await self.svc.call(tool, idempotency_key=key, **args)
+        self.store.put_effect(self._k(key), self.pid, tool, {"result": res})
+        return res
+
+    # -- dispatch -------------------------------------------------------------
+    async def handle(self, d: dict) -> dict:
+        kind = d.get("kind", "")
+        if kind == "approval.decided":
+            return await self.on_approval(d)
+        if kind.startswith("ticket."):
+            return await self.on_ticket(d)
+        return {"status": "handled", "summary": f"no action for {kind}"}
+
+    # -- tickets -------------------------------------------------------------
+    async def on_ticket(self, d: dict) -> dict:
+        p = d.get("payload") or {}
+        tid = str(p.get("ticket_id") or p.get("id") or (p.get("ticket") or {}).get("id"))
+        prior = self.store.get_effect(self._k(f"outcome:{tid}"))
+        if prior is not None and d.get("kind") == "ticket.created":
+            return {"status": prior["status"], "summary": f"already processed: {prior['summary']}"}
+
+        ticket = dict(p.get("ticket") or p)
+        if not ticket.get("body"):
+            got = _unwrap(await self.svc.call("helpdesk_get_ticket", ticket_id=tid))
+            if isinstance(got, dict):
+                ticket = {**got, **{k: v for k, v in ticket.items() if v}}
+        text = f"{ticket.get('subject', '')}\n{ticket.get('body', '')}"
+        email = str(ticket.get("customer_email") or ticket.get("email") or "").lower()
+        today = _date(d.get("virtual_now"))
+
+        raw_order = await self._find_order(text, email, ticket)
+        order = parse_order(raw_order) if raw_order else None
+        prior_returns = 0
+        if order:
+            who = order.customer_email or email
+            r = _unwrap(await self.svc.call("helpdesk_customer_returns", customer_email=who, days=90))
+            prior_returns = _count(r)
+
+        intent = extract(text, intake_lines(raw_order) if raw_order else [])
+        ctx = Context(today=today, order=order, identified=order is not None,
+                      prior_returns_90d=prior_returns)
+        dec = decide(ctx, intent, self.policy)
+
+        # R3: offer a replacement first; out of stock -> decide again (refund).
+        if dec.action == "resolve" and any(l.action == "offer_replacement" for l in dec.lines):
+            in_stock = True
+            for l in dec.lines:
+                if l.action == "offer_replacement":
+                    r = _unwrap(await self._once(f"replacement:{tid}:{l.line_id}", "payments_replacement",
+                                                 order_id=order.order_id, line_id=l.line_id))
+                    if _out_of_stock(r):
+                        in_stock = False
+            if not in_stock:
+                dec = decide(dataclasses.replace(ctx, replacement_in_stock=False), intent, self.policy)
+
+        out = await self._act(tid, dec, order, email)
+        self.store.put_effect(self._k(f"outcome:{tid}"), self.pid, "outcome", out)
+        return out
+
+    async def _find_order(self, text: str, email: str, ticket: dict) -> dict | None:
+        refs = [str(ticket[k]) for k in ("order_id", "order_number") if ticket.get(k)] + order_refs(text)
+        for ref in refs:
+            try:
+                o = _unwrap(await self.svc.call("payments_get_order", order_id=ref))
+            except Exception:
+                continue
+            if isinstance(o, dict) and (o.get("order_id") or o.get("id") or o.get("lines")):
+                return o
+        if email:
+            found = _unwrap(await self.svc.call("payments_find_orders", customer_email=email))
+            orders = found.get("orders", []) if isinstance(found, dict) else (found or [])
+            if len(orders) == 1:
+                o = orders[0]
+                if not o.get("lines"):
+                    o = _unwrap(await self.svc.call("payments_get_order",
+                                                    order_id=o.get("order_id") or o.get("id")))
+                return o
+            if len(orders) > 1:
+                # Pick the one whose item names the text mentions; else ask.
+                full = [_unwrap(await self.svc.call("payments_get_order",
+                                                    order_id=x.get("order_id") or x.get("id")))
+                        if not x.get("lines") else x for x in orders]
+                hits = [o for o in full if extract(text, intake_lines(o)).items]
+                if len(hits) == 1:
+                    return hits[0]
+        return None
+
+    # -- acting on a decision ------------------------------------------------
+    async def _act(self, tid: str, dec: Decision, order: Order | None, email: str) -> dict:
+        if dec.action == "ask_customer":
+            if "R9" in dec.rules:
+                msg = ("To look into this we need your order number, or the email address used "
+                       "on the order. Please reply with either one.")
+            else:
+                msg = "Could you tell us which item from your order you would like to return?"
+            await self._reply(tid, "ask", msg, dec.rules)
+            await self._status(tid, "waiting_on_customer")
+            return {"status": "handled", "summary": f"asked customer ({', '.join(dec.rules) or 'clarify'})"}
+
+        if dec.action == "hand_to_person":
+            await self._once(f"note:{tid}:handoff", "helpdesk_note", ticket_id=tid,
+                             body=f"Handed to a person: {dec.reason}. No refund decision made. "
+                                  f"({', '.join(dec.rules)})")
+            await self._reply(tid, "handoff",
+                              "Thanks for getting in touch. A member of our team will review your "
+                              "request personally and reply soon.", dec.rules)
+            await self._status(tid, "with_person")
+            return {"status": "handled", "summary": f"handed to a person: {dec.reason}"}
+
+        plan = _plan(dec, order, email)
+        payout = money(dec.refund_total + dec.credit_total)
+        if dec.needs_approval:
+            res = _unwrap(await self._once(
+                f"approval:{tid}", "teamchat_request_approval", channel=CHANNEL, amount=float(payout),
+                ticket_id=tid,
+                summary=f"Ticket {tid}, order {order.order_id}: {_describe(plan)}. "
+                        f"Rules: {', '.join(dec.rules)}."))
+            aid = str(res.get("approval_id") or res.get("id")) if isinstance(res, dict) else str(res)
+            self.store.put_effect(self._k(f"pending:{aid}"), self.pid, "pending",
+                                  {"ticket_id": tid, "plan": plan})
+            await self._once(f"note:{tid}:approval", "helpdesk_note", ticket_id=tid,
+                             body=f"Approval {aid} requested in {CHANNEL} for ${payout} (R10).")
+            return {"status": "deferred",
+                    "summary": f"approval {aid} requested for ${payout} ({', '.join(dec.rules)})"}
+
+        await self._execute(tid, plan)
+        return {"status": "handled", "summary": f"{_describe(plan)} ({', '.join(plan['rules'])})"}
+
+    async def _execute(self, tid: str, plan: dict, extra_rules: tuple[str, ...] = ()) -> None:
+        oid = plan["order_id"]
+        for l in plan["lines"]:
+            amt = Decimal(l["net"])
+            if l["action"] == "refund" and amt > 0:
+                await self._once(f"refund:{tid}:{l['line_id']}", "payments_refund",
+                                 order_id=oid, line_id=l["line_id"], amount=float(amt))
+            elif l["action"] == "credit" and amt > 0:
+                await self._once(f"credit:{tid}:{l['line_id']}", "payments_credit",
+                                 order_id=oid, customer_email=plan["email"], amount=float(amt))
+            elif l["action"] == "exchange":
+                await self._once(f"exchange:{tid}:{l['line_id']}", "payments_exchange",
+                                 order_id=oid, line_id=l["line_id"])
+        if Decimal(plan["shipping_refund"]) > 0 and any(l["action"] == "refund" for l in plan["lines"]):
+            await self._once(f"refund:{tid}:shipping", "payments_refund", order_id=oid,
+                             line_id="shipping", amount=float(Decimal(plan["shipping_refund"])))
+        if any(l["action"] in ("refund", "credit", "exchange", "offer_replacement") for l in plan["lines"]):
+            await self._once(f"label:{tid}", "payments_label", order_id=oid,
+                             free=Decimal(plan["label_fee"]) == 0)
+
+        rules = list(plan["rules"]) + [r for r in extra_rules if r not in plan["rules"]]
+        await self._reply(tid, "result", _customer_text(plan), rules)
+        waiting = any(l["action"] == "offer_credit_or_exchange" for l in plan["lines"])
+        await self._status(tid, "waiting_on_customer" if waiting else "solved")
+
+    # -- approvals -----------------------------------------------------------
+    async def on_approval(self, d: dict) -> dict:
+        p = d.get("payload") or {}
+        eid = str(p.get("event_id") or d.get("request_id"))
+        aid = str(p.get("approval_id") or p.get("approval") or p.get("id"))
+        decision = str(p.get("decision") or p.get("status") or p.get("outcome") or "").lower()
+        if self.store.get_effect(self._k(f"event:{eid}")) is not None:
+            return {"status": "handled", "summary": f"duplicate approval event {eid}; nothing changed"}
+        pending = self.store.get_effect(self._k(f"pending:{aid}"))
+        if pending is None:
+            return {"status": "handled", "summary": f"no pending request for approval {aid}"}
+        tid, plan = pending["ticket_id"], pending["plan"]
+        done = self.store.get_effect(self._k(f"decided:{aid}"))
+        if done is not None:  # a second event for an approval already acted on
+            self.store.put_effect(self._k(f"event:{eid}"), self.pid, "event", {"aid": aid})
+            return {"status": "handled", "summary": f"approval {aid} already {done['decision']}; nothing changed"}
+
+        approved = decision in ("approved", "approve", "yes", "true", "accepted", "granted")
+        if approved:
+            await self._execute(tid, plan, extra_rules=("R10",))
+            summary = f"approved: {_describe(plan)}"
+        else:
+            await self._once(f"note:{tid}:rejected", "helpdesk_note", ticket_id=tid,
+                             body=f"Approval {aid} was {decision or 'rejected'}; no refund made.")
+            await self._reply(tid, "rejected",
+                              "A member of our team has reviewed your request and will follow up "
+                              "with you directly.", ["R10"])
+            await self._status(tid, "with_person")
+            summary = f"approval {aid} {decision or 'rejected'}; no money moved"
+        self.store.put_effect(self._k(f"decided:{aid}"), self.pid, "decided",
+                              {"decision": "approved" if approved else "rejected"})
+        self.store.put_effect(self._k(f"event:{eid}"), self.pid, "event", {"aid": aid})
+        self.store.put_effect(self._k(f"outcome:{tid}"), self.pid, "outcome",
+                              {"status": "handled", "summary": summary})
+        return {"status": "handled", "summary": summary}
+
+    # -- help desk helpers -----------------------------------------------------
+    async def _reply(self, tid: str, stage: str, body: str, rules: list[str]) -> None:
+        cite = ", ".join(RULE_NAMES.get(r, r) for r in rules)
+        text = body + (f"\n\nPolicy: {cite}." if cite else "") + f"\n\n{SIGN}"
+        await self._once(f"reply:{tid}:{stage}", "helpdesk_reply", ticket_id=tid, body=text)
+
+    async def _status(self, tid: str, status: str) -> None:
+        await self._once(f"status:{tid}:{status}", "helpdesk_set_status", ticket_id=tid, status=status)
+
+
+# ------------------------------------------------------------- helpers -------
+def _count(r: Any) -> int:
+    if isinstance(r, int):
+        return r
+    if isinstance(r, list):
+        return len(r)
+    if isinstance(r, dict):
+        for k in ("count", "returns_count", "total"):
+            if isinstance(r.get(k), int):
+                return r[k]
+        for k in ("returns", "items"):
+            if isinstance(r.get(k), list):
+                return len(r[k])
+    return 0
+
+
+def _out_of_stock(r: Any) -> bool:
+    if isinstance(r, dict):
+        if r.get("out_of_stock") is True or r.get("in_stock") is False:
+            return True
+        return str(r.get("status", "")).lower() in ("out_of_stock", "unavailable")
+    return False
+
+
+def _plan(dec: Decision, order: Order, email: str) -> dict:
+    return {
+        "order_id": order.order_id, "email": order.customer_email or email,
+        "policy_version": dec.policy_version, "rules": list(dec.rules),
+        "label_fee": str(dec.label_fee), "shipping_refund": str(dec.shipping_refund),
+        "lines": [{"line_id": l.line_id, "action": l.action, "net": str(l.net),
+                   "rules": list(l.rules)} for l in dec.lines],
+    }
+
+
+def _describe(plan: dict) -> str:
+    parts = []
+    for l in plan["lines"]:
+        a = l["action"]
+        parts.append(f"{a} ${l['net']} on {l['line_id']}" if Decimal(l["net"]) > 0 else f"{a} {l['line_id']}")
+    if Decimal(plan["shipping_refund"]) > 0:
+        parts.append(f"shipping ${plan['shipping_refund']}")
+    return "; ".join(parts)
+
+
+DECLINE_WHY = {
+    "R4": "this item was a final-sale item, which can only be returned if it is defective",
+    "R2": "it has been more than 60 days since delivery",
+    "R3": "the one-year defect cover from delivery has ended",
+    "R1": "we can only accept returns of unused items in their original condition",
+}
+
+
+def _customer_text(plan: dict) -> str:
+    out = []
+    for l in plan["lines"]:
+        a, net = l["action"], Decimal(l["net"])
+        if a == "refund":
+            out.append(f"We have refunded ${net} to your original payment method.")
+        elif a == "credit":
+            out.append(f"We have issued ${net} in store credit.")
+        elif a == "exchange":
+            out.append("We have set up an exchange for your item.")
+        elif a == "offer_credit_or_exchange":
+            out.append(f"Your return is outside the 30-day refund window, so we cannot refund it, "
+                       f"but we can offer ${net} in store credit or an exchange. "
+                       f"Reply to tell us which you prefer.")
+        elif a == "offer_replacement":
+            out.append("Sorry about the problem with your item. We are sending you a replacement.")
+        elif a == "decline":
+            why = next((DECLINE_WHY[r] for r in ("R4", "R3", "R2", "R1") if r in l["rules"]),
+                       "this return is not covered by our policy")
+            out.append(f"We are sorry, but we cannot accept this return because {why}.")
+    if Decimal(plan["label_fee"]) > 0:
+        out.append(f"An ${plan['label_fee']} return label fee was deducted.")
+    elif any(l["action"] in ("refund", "credit", "offer_replacement") for l in plan["lines"]):
+        out.append("Your return label is free.")
+    if Decimal(plan["shipping_refund"]) > 0 and any(l["action"] == "refund" for l in plan["lines"]):
+        out.append(f"We have also refunded your original ${plan['shipping_refund']} shipping fee.")
+    return " ".join(out)
