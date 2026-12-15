@@ -7,12 +7,16 @@ replay them to the MCP app unchanged.
 """
 from __future__ import annotations
 
+import base64
+import binascii
 import hashlib
 import hmac
 import json
+import logging
 import time
 from typing import Callable
 
+log = logging.getLogger("vdh.auth")
 OPEN_PATHS = {"/healthz"}
 
 
@@ -60,6 +64,58 @@ def verify(secret: str, auth_header: str | None, sig_header: str | None,
     return None
 
 
+def _sw_key(secret: str) -> bytes:
+    """Standard Webhooks: 'whsec_<base64>' -> raw key bytes; anything else -> utf-8."""
+    if secret.startswith("whsec_"):
+        try:
+            return base64.b64decode(secret[len("whsec_"):])
+        except (binascii.Error, ValueError):
+            pass
+    return secret.encode()
+
+
+def sign_standard(secret: str, msg_id: str, t: int, body: bytes) -> str:
+    mac = hmac.new(_sw_key(secret), f"{msg_id}.{t}.".encode() + body, hashlib.sha256).digest()
+    return "v1," + base64.b64encode(mac).decode()
+
+
+def verify_standard(secret: str, auth_header: str | None, msg_id: str | None, ts: str | None,
+                    sig_header: str | None, body: bytes, tolerance: int,
+                    now: float | None = None) -> str | None:
+    """Standard Webhooks (webhook-id / webhook-timestamp / webhook-signature).
+    A Bearer header, when sent, must also match the secret."""
+    if not secret:
+        return "server secret not configured"
+    if auth_header and not hmac.compare_digest(auth_header.encode(), f"Bearer {secret}".encode()):
+        return "bad bearer"
+    if not (msg_id and ts and sig_header):
+        return "missing signature"
+    try:
+        t = int(ts)
+    except ValueError:
+        return "malformed signature"
+    now = time.time() if now is None else now
+    if abs(now - t) > tolerance:
+        return "stale signature"
+    want = sign_standard(secret, msg_id, t, body).split(",", 1)[1]
+    for part in sig_header.split():
+        ver, _, sig = part.partition(",")
+        if ver == "v1" and hmac.compare_digest(want.encode(), sig.encode()):
+            return None
+    return "bad signature"
+
+
+def verify_request(secret: str, headers: dict[str, str], body: bytes, tolerance: int,
+                   now: float | None = None) -> str | None:
+    """Accept the brief's X-SimHours-Signature, or Standard Webhooks headers."""
+    if "x-simhours-signature" in headers or "webhook-signature" not in headers:
+        return verify(secret, headers.get("authorization"), headers.get("x-simhours-signature"),
+                      body, tolerance, now)
+    return verify_standard(secret, headers.get("authorization"), headers.get("webhook-id"),
+                           headers.get("webhook-timestamp"), headers.get("webhook-signature"),
+                           body, tolerance, now)
+
+
 class SimHoursAuthMiddleware:
     def __init__(self, app, get_settings: Callable):
         self.app = app
@@ -83,8 +139,10 @@ class SimHoursAuthMiddleware:
         body = b"".join(chunks)
 
         headers = {k.decode().lower(): v.decode() for k, v in scope["headers"]}
-        reason = verify(s.secret, headers.get("authorization"),
-                        headers.get("x-simhours-signature"), body, s.sig_tolerance)
+        reason = verify_request(s.secret, headers, body, s.sig_tolerance)
+        if reason:
+            log.warning("401 %s %s (headers: %s)", scope["path"], reason,
+                        sorted(h for h in headers if h.startswith(("x-", "webhook-", "authorization"))))
         if reason:
             payload = json.dumps({"error": "unauthorized", "reason": reason}).encode()
             await send({"type": "http.response.start", "status": 401,

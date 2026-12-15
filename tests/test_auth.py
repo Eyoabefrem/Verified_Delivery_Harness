@@ -44,3 +44,36 @@ def test_multiple_v1_accepts_any_match():
     good = sign(SECRET, t, BODY).split("v1=")[1]
     hdr = f"t={t},v1={'0' * 64},v1={good}"
     assert verify(SECRET, f"Bearer {SECRET}", hdr, BODY, 300, now=t) is None
+
+
+# ---- Standard Webhooks variant -------------------------------------------
+import base64  # noqa: E402
+
+from harness.auth import sign_standard, verify_request  # noqa: E402
+
+WH = "whsec_" + base64.b64encode(b"k" * 24).decode()
+
+
+def _sw_headers(t=1_700_000_000, body=BODY, secret=WH, bearer=True):
+    h = {"webhook-id": "msg_1", "webhook-timestamp": str(t),
+         "webhook-signature": sign_standard(secret, "msg_1", t, body)}
+    if bearer:
+        h["authorization"] = f"Bearer {WH}"
+    return h
+
+
+def test_standard_webhooks_valid_with_and_without_bearer():
+    assert verify_request(WH, _sw_headers(), BODY, 300, now=1_700_000_000) is None
+    assert verify_request(WH, _sw_headers(bearer=False), BODY, 300, now=1_700_000_000) is None
+
+
+def test_standard_webhooks_rejects_tamper_stale_and_wrong_key():
+    assert verify_request(WH, _sw_headers(), BODY + b"x", 300, now=1_700_000_000) == "bad signature"
+    assert verify_request(WH, _sw_headers(), BODY, 300, now=1_700_000_400) == "stale signature"
+    other = "whsec_" + base64.b64encode(b"z" * 24).decode()
+    assert verify_request(WH, _sw_headers(secret=other, bearer=False), BODY, 300,
+                          now=1_700_000_000) == "bad signature"
+
+
+def test_no_signature_at_all_is_refused():
+    assert verify_request(WH, {"authorization": f"Bearer {WH}"}, BODY, 300) == "missing signature"
