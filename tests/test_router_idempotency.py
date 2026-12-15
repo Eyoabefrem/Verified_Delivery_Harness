@@ -49,4 +49,5 @@ def test_delivery_first_result_wins():
     d = {"request_id": "r1", "product_id": "p", "kind": "ticket.created", "payload": {}}
     s.record_delivery(d, {"request_id": "r1", "status": "handled"}, 0)
     s.record_delivery(d, {"request_id": "r1", "status": "rejected"}, 0)
-    assert s.get_delivery_result("r1")["status"] == "handled"
+    assert s.get_delivery_result("r1", "p")["status"] == "handled"
+    assert s.get_delivery_result("r1", "other-run-product") is None

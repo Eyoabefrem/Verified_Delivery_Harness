@@ -37,7 +37,8 @@ DATA = ROOT / "data"
 
 def new_product_id(order: dict) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", (order.get("client_name") or "product").lower()).strip("-")[:24]
-    return f"{slug or 'product'}-{hashlib.sha1(order['order_id'].encode()).hexdigest()[:8]}"
+    seed = f"{order.get('run_id', '')}|{order['order_id']}"      # unique per run
+    return f"{slug or 'product'}-{hashlib.sha1(seed.encode()).hexdigest()[:8]}"
 
 
 def current_commit() -> str:
@@ -95,7 +96,7 @@ class OrderRunner:
                 await self._run_new(o)
         except Exception as e:  # surface in order_status, never crash the server
             log.exception("order %s failed", order_id)
-            self._stage(order_id, "failed", f"{type(e).__name__}: {e}"[:300])
+            self._stage(o["okey"], "failed", f"{type(e).__name__}: {e}"[:300])
             self._ledger(o, "pipeline", time.time(), "failed", str(e))
 
     # ------------------------------------------------------------ helpers --
@@ -185,12 +186,12 @@ class OrderRunner:
 
     # ---------------------------------------------------------- new product --
     async def _run_new(self, o: dict) -> None:
-        oid, pid = o["order_id"], o["product_id"]
+        oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
         live = live_world(o)
         w = o["world"] or {}
         factory = World(w.get("mcp_url", ""), w.get("factory_token", ""))
 
-        self._stage(oid, "discovering")
+        self._stage(ok_, "discovering")
         t0 = time.time()
         qa = []
         if live:
@@ -199,55 +200,55 @@ class OrderRunner:
             qa = await discover(factory, o, view, is_halden(o), DATA / "discovery")
         self._ledger(o, "discover", t0, "ok", f"{len(qa)} questions asked")
 
-        self._stage(oid, "building", "mold v1 -> policy v1")
-        self._stage(oid, "testing")
+        self._stage(ok_, "building", "mold v1 -> policy v1")
+        self._stage(ok_, "testing")
         ok, gate_note = await self._gate(o)
         if not ok:
-            self._stage(oid, "failed", f"release blocked: {gate_note}")
+            self._stage(ok_, "failed", f"release blocked: {gate_note}")
             return
 
-        self._stage(oid, "deploying", gate_note)
+        self._stage(ok_, "deploying", gate_note)
         version = "1.0.0"
         app = await self._app(o, o, pid, version, policy=1)
         await self.router.stage(pid, app)
         await self.router.switch(pid, version)
-        self._remember(pid, version, 1, oid, oid)
+        self._remember(pid, version, 1, ok_, ok_)
         release = self._release(o, pid, version, f"{type(app).__name__}, policy v1; {gate_note}; "
                                                  f"{len(qa)} discovery answers")
         if live:
             await factory.mark_build_complete(oid, release)
-        self.store.update_order(oid, state="live", stage="live", note=f"released {version}", release=release)
+        self.store.update_order(ok_, state="live", stage="live", note=f"released {version}", release=release)
         self._ledger(o, "deploy", t0, "ok", f"live {version}")
 
     # -------------------------------------------------------------- change --
     async def _run_change(self, o: dict) -> None:
-        oid, pid = o["order_id"], o["product_id"]
+        oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
         base = self.store.product_order(pid) or o
         src = o if live_world(o) else base
         w = src["world"] or {}
         factory = World(w.get("mcp_url", ""), w.get("factory_token", ""))
         t0 = time.time()
 
-        self._stage(oid, "building")
+        self._stage(ok_, "building")
         policy = 2 if is_halden(base) and holiday_change(o.get("request_text", "")) else 1
-        self._stage(oid, "testing")
+        self._stage(ok_, "testing")
         ok, gate_note = await self._gate(o)
         if not ok:
-            self._stage(oid, "failed", f"change blocked: {gate_note}")
+            self._stage(ok_, "failed", f"change blocked: {gate_note}")
             return
 
-        self._stage(oid, "deploying", gate_note)
+        self._stage(ok_, "deploying", gate_note)
         n = self._minor[pid] = self._minor.get(pid, 0) + 1
         version = f"1.{n}.0"
         app = await self._app(base, src, pid, version, policy=policy)
         await self.router.stage(pid, app)
         old = await self.router.switch(pid, version)        # health-checked, atomic
-        self._remember(pid, version, policy, base["order_id"], oid if live_world(o) else base["order_id"])
+        self._remember(pid, version, policy, base["okey"], ok_ if live_world(o) else base["okey"])
         sha = current_commit()
         if live_world(src):
             await factory.report_change_live(oid, version, sha)
         release = self._release(base, pid, version, f"change from {old}: policy v{policy}; {gate_note}")
-        self.store.update_order(oid, state="live", stage="live", note=f"change live {version}", release=release)
+        self.store.update_order(ok_, state="live", stage="live", note=f"change live {version}", release=release)
         self._ledger(o, "change", t0, "ok", f"{old} -> {version} policy v{policy}")
         if old:
             asyncio.create_task(self.router.retire(pid, old))

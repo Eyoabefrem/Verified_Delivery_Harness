@@ -25,13 +25,14 @@ class Channel:
 
     async def deliver(self, d: dict) -> dict:
         rid = d["request_id"]
-        prior = self.store.get_delivery_result(rid)
+        key = (d.get("product_id") or "", rid)
+        prior = self.store.get_delivery_result(rid, key[0])
         if prior is not None:
             return prior
-        fut = self._inflight.get(rid)
+        fut = self._inflight.get(key)
         if fut is None:
             fut = asyncio.get_running_loop().create_future()
-            self._inflight[rid] = fut
+            self._inflight[key] = fut
             asyncio.create_task(self._process(fut, d))
         try:
             return await asyncio.wait_for(asyncio.shield(fut), self.soft_deadline_s)
@@ -57,6 +58,6 @@ class Channel:
         try:
             self.store.record_delivery(d, result, received)
         finally:
-            self._inflight.pop(d["request_id"], None)
+            self._inflight.pop((d.get("product_id") or "", d["request_id"]), None)
             if not fut.done():
                 fut.set_result(result)

@@ -13,17 +13,19 @@ from typing import Any
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS orders (
-  order_id TEXT PRIMARY KEY,
+  okey TEXT PRIMARY KEY,              -- run_id|order_id: Sim Hours reuses order ids across runs
+  order_id TEXT,
   run_id TEXT, kind TEXT, product_id TEXT, client_name TEXT,
   request_text TEXT, world_json TEXT, virtual_now TEXT, model_gateway_json TEXT,
   state TEXT, stage TEXT, note TEXT, release_json TEXT,
   created_at REAL, updated_at REAL
 );
 CREATE TABLE IF NOT EXISTS deliveries (
-  request_id TEXT PRIMARY KEY,
+  request_id TEXT,                    -- unique per product (= per run), not globally
   product_id TEXT, kind TEXT, virtual_now TEXT, payload_json TEXT,
   result_json TEXT, served_by_version TEXT,
-  received_at REAL, answered_at REAL
+  received_at REAL, answered_at REAL,
+  PRIMARY KEY (product_id, request_id)
 );
 CREATE TABLE IF NOT EXISTS effects (
   idem_key TEXT PRIMARY KEY,          -- e.g. refund:<ticket>:<line>
@@ -36,6 +38,10 @@ CREATE TABLE IF NOT EXISTS ledger (
   started_at REAL, ended_at REAL, outcome TEXT, commit_sha TEXT, note TEXT
 );
 """
+
+
+def order_key(run_id: str | None, order_id: str) -> str:
+    return f"{run_id or ''}|{order_id}"
 
 
 class Store:
@@ -56,18 +62,24 @@ class Store:
     def insert_order_if_new(self, o: dict[str, Any]) -> bool:
         now = time.time()
         cur = self._x(
-            """INSERT OR IGNORE INTO orders (order_id, run_id, kind, product_id, client_name,
+            """INSERT OR IGNORE INTO orders (okey, order_id, run_id, kind, product_id, client_name,
                request_text, world_json, virtual_now, model_gateway_json, state, stage, note,
                release_json, created_at, updated_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
-            (o["order_id"], o.get("run_id"), o.get("kind"), o.get("product_id"),
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+            (order_key(o.get("run_id"), o["order_id"]), o["order_id"], o.get("run_id"), o.get("kind"), o.get("product_id"),
              o.get("client_name"), o.get("request_text"), json.dumps(o.get("world") or {}),
              o.get("virtual_now"), json.dumps(o.get("model_gateway")), "queued", "queued",
              "accepted", None, now, now))
         return cur.rowcount == 1
 
-    def get_order(self, order_id: str) -> dict | None:
-        r = self._x("SELECT * FROM orders WHERE order_id=?", (order_id,)).fetchone()
+    def get_order(self, order_id: str, run_id: str | None = None) -> dict | None:
+        """By key (run|order), by (run, order), or the newest order with that id."""
+        if run_id is not None:
+            r = self._x("SELECT * FROM orders WHERE okey=?", (order_key(run_id, order_id),)).fetchone()
+        else:
+            r = self._x("SELECT * FROM orders WHERE okey=?", (order_id,)).fetchone() or \
+                self._x("SELECT * FROM orders WHERE order_id=? ORDER BY created_at DESC LIMIT 1",
+                        (order_id,)).fetchone()
         if not r:
             return None
         d = dict(r)
@@ -78,9 +90,9 @@ class Store:
 
     def product_order(self, product_id: str) -> dict | None:
         """The new_product order that created this product (holds its world secrets)."""
-        r = self._x("SELECT order_id FROM orders WHERE product_id=? AND kind='new_product' "
+        r = self._x("SELECT okey FROM orders WHERE product_id=? AND kind='new_product' "
                     "ORDER BY created_at DESC LIMIT 1", (product_id,)).fetchone()
-        return self.get_order(r["order_id"]) if r else None
+        return self.get_order(r["okey"]) if r else None
 
     def product_for_run(self, run_id: str) -> str | None:
         r = self._x("SELECT product_id FROM orders WHERE run_id=? AND kind='new_product' "
@@ -93,15 +105,15 @@ class Store:
         if not o:
             return
         self._x(
-            "UPDATE orders SET state=?, stage=?, note=?, release_json=?, updated_at=? WHERE order_id=?",
+            "UPDATE orders SET state=?, stage=?, note=?, release_json=?, updated_at=? WHERE okey=?",
             (state or o["state"], stage or o["stage"], note if note is not None else o["note"],
              json.dumps(release) if release is not None else json.dumps(o["release"]),
-             time.time(), order_id))
+             time.time(), o["okey"]))
 
     # ---- deliveries ---------------------------------------------------
-    def get_delivery_result(self, request_id: str) -> dict | None:
-        r = self._x("SELECT result_json FROM deliveries WHERE request_id=? AND result_json IS NOT NULL",
-                    (request_id,)).fetchone()
+    def get_delivery_result(self, request_id: str, product_id: str = "") -> dict | None:
+        r = self._x("SELECT result_json FROM deliveries WHERE product_id=? AND request_id=? "
+                    "AND result_json IS NOT NULL", (product_id, request_id)).fetchone()
         return json.loads(r["result_json"]) if r else None
 
     def record_delivery(self, d: dict, result: dict, received_at: float) -> None:
@@ -109,7 +121,7 @@ class Store:
             """INSERT OR IGNORE INTO deliveries (request_id, product_id, kind, virtual_now,
                payload_json, result_json, served_by_version, received_at, answered_at)
                VALUES (?,?,?,?,?,?,?,?,?)""",
-            (d["request_id"], d.get("product_id"), d.get("kind"), d.get("virtual_now"),
+            (d["request_id"], d.get("product_id") or "", d.get("kind"), d.get("virtual_now"),
              json.dumps(d.get("payload")), json.dumps(result), result.get("served_by_version"),
              received_at, time.time()))
 

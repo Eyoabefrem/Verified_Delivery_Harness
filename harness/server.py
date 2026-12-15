@@ -21,7 +21,7 @@ from .auth import SimHoursAuthMiddleware, verify_standard
 from .channel import Channel
 from .orders import OrderRunner, new_product_id
 from .router import Router
-from .store import Store
+from .store import Store, order_key
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 log = logging.getLogger("vdh.server")
@@ -64,7 +64,7 @@ async def submit_order(order_id: str, run_id: str, kind: str, client_name: str,
                        product_id: str | None = None,
                        model_gateway: dict | None = None) -> dict:
     """Accept a new_product or change order; work continues in the background."""
-    existing = STORE.get_order(order_id)
+    existing = STORE.get_order(order_id, run_id)      # order ids repeat across runs
     if existing:  # same order_id = same order: answer exactly as the first time
         return {"accepted": True, "product_id": existing["product_id"], "message": "order accepted"}
     if kind not in ("new_product", "change"):
@@ -77,7 +77,7 @@ async def submit_order(order_id: str, run_id: str, kind: str, client_name: str,
                  model_gateway=model_gateway)
     order["product_id"] = product_id if kind == "change" else new_product_id(order)
     if STORE.insert_order_if_new(order):
-        RUNNER.start(order_id)
+        RUNNER.start(order_key(run_id, order_id))
     return {"accepted": True, "product_id": order["product_id"], "message": "order accepted"}
 
 
