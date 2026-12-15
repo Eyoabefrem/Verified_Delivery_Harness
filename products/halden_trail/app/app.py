@@ -23,7 +23,7 @@ from .services import Services
 
 log = logging.getLogger("halden.app")
 
-CHANNEL = "#refund-approvals"
+CHANNEL = "refund-approvals"     # the tools take the name without "#"
 SIGN = "Halden Trail Support"
 RULE_NAMES = {
     "R1": "R1 Return window", "R2": "R2 Late returns", "R3": "R3 Defects", "R4": "R4 Final sale",
@@ -34,8 +34,23 @@ RULE_NAMES = {
 
 
 # ------------------------------------------------------------ parsing -------
-def _d(x) -> Decimal:
-    return money(x if x not in (None, "") else 0)
+def _d(x, cents: bool = False) -> Decimal:
+    v = Decimal(str(x if x not in (None, "") else 0))
+    return money(v / 100 if cents else v)
+
+
+def _first(d: dict, *keys, default=None):
+    for k in keys:
+        if d.get(k) not in (None, ""):
+            return d[k]
+    return default
+
+
+def _customer(x) -> str:
+    """The customer reference as the world uses it (email or id)."""
+    if isinstance(x, dict):
+        x = _first(x, "email", "customer_email", "id", "customer_id", default="")
+    return str(x or "").lower()
 
 
 def _date(x) -> date:
@@ -60,25 +75,37 @@ def _unwrap(res: Any) -> Any:
     return res
 
 
-def parse_order(o: dict) -> Order:
+def _kit(l: dict) -> list[dict]:
+    return l.get("kit_parts") or l.get("parts") or l.get("kit") or []
+
+
+def _line_id(l: dict) -> str:
+    return str(_first(l, "line_id", "id", "line", "sku", default=""))
+
+
+def _part_id(k: dict) -> str:
+    return str(_first(k, "part_id", "id", "sku", "name", default=""))
+
+
+def parse_order(o: dict, cents: bool = False) -> Order:
     lines = []
     for l in o.get("lines") or o.get("items") or []:
-        kit = tuple(KitPart(str(k.get("part_id") or k.get("id") or k.get("sku") or k.get("name")),
-                            _d(k.get("list_price")))
-                    for k in (l.get("kit_parts") or []))
-        lines.append(OrderLine(
-            line_id=str(l.get("line_id") or l.get("id") or l.get("sku")),
-            price_paid=_d(l.get("price_paid", l.get("price"))),
-            final_sale=bool(l.get("final_sale", False)),
-            already_refunded=_d(l.get("already_refunded", l.get("refunded", 0))),
-            kit_parts=kit))
+        kit = tuple(KitPart(_part_id(k), _d(_first(k, "list_price", "price", default=0), cents))
+                    for k in _kit(l))
+        paid = _d(_first(l, "price_paid", "paid", "price", default=0), cents)
+        refunded = _d(_first(l, "already_refunded", "refunded", default=0), cents)
+        if l.get("remaining") not in (None, ""):   # trust the world's own balance (R6)
+            refunded = max(refunded, money(paid - _d(l["remaining"], cents)))
+        lines.append(OrderLine(line_id=_line_id(l), price_paid=paid,
+                               final_sale=bool(l.get("final_sale", False)),
+                               already_refunded=refunded, kit_parts=kit))
     return Order(
-        order_id=str(o.get("order_id") or o.get("id")),
-        customer_email=str(o.get("customer_email") or o.get("email") or "").lower(),
-        delivery_date=_date(o.get("delivery_date") or o.get("delivered_at") or o.get("delivered_on")),
-        shipping_fee=_d(o.get("shipping_fee", 0)),
-        gift=bool(o.get("gift", o.get("is_gift", False))),
-        open_dispute=bool(o.get("open_dispute", o.get("dispute_open", False))),
+        order_id=str(_first(o, "order_id", "id")),
+        customer_email=_customer(_first(o, "customer_email", "email", "customer", default="")),
+        delivery_date=_date(_first(o, "delivery_date", "delivered_at", "delivered_on", "delivered")),
+        shipping_fee=_d(_first(o, "shipping_fee", "shipping", default=0), cents),
+        gift=bool(_first(o, "gift", "is_gift", default=False)),
+        open_dispute=bool(_first(o, "dispute_open", "open_dispute", "dispute", default=False)),
         lines=tuple(lines))
 
 
@@ -86,22 +113,22 @@ def intake_lines(o: dict) -> list[dict]:
     out = []
     for l in o.get("lines") or o.get("items") or []:
         out.append({
-            "line_id": str(l.get("line_id") or l.get("id") or l.get("sku")),
-            "name": l.get("name") or l.get("description") or l.get("title") or "",
-            "kit_parts": [{"part_id": str(k.get("part_id") or k.get("id") or k.get("sku") or k.get("name")),
-                           "name": k.get("name") or ""} for k in (l.get("kit_parts") or [])]})
+            "line_id": _line_id(l),
+            "name": _first(l, "name", "description", "title", "product", default=""),
+            "kit_parts": [{"part_id": _part_id(k), "name": k.get("name") or ""} for k in _kit(l)]})
     return out
 
 
 # --------------------------------------------------------------- app --------
 class HaldenApp:
     def __init__(self, version: str, policy_version: int, services: Services, store,
-                 product_id: str):
+                 product_id: str, cents: bool = False):
         self.version = version
         self.policy = load_policy(policy_version)
         self.svc = services
         self.store = store
         self.pid = product_id
+        self.cents = cents          # world amounts are integer US cents (Halden Trail live)
 
     async def health(self) -> bool:
         return self.policy is not None
@@ -136,17 +163,29 @@ class HaldenApp:
         if prior is not None and d.get("kind") == "ticket.created":
             return {"status": prior["status"], "summary": f"already processed: {prior['summary']}"}
 
-        ticket = dict(p.get("ticket") or p)
-        if not ticket.get("body"):
-            got = _unwrap(await self.svc.call("helpdesk_get_ticket", ticket_id=tid))
+        ticket = dict(p)
+        body = _first(p, "text", "body", default="")
+        if not body:
+            # helpdesk_get_ticket -> {ticket_id, ticket, text, replies, merged_into};
+            # the customer's message is the TOP-LEVEL text (ticket.text is often empty).
+            got = await self.svc.call("helpdesk_get_ticket", ticket_id=tid)
             if isinstance(got, dict):
-                ticket = {**got, **{k: v for k, v in ticket.items() if v}}
-        text = f"{ticket.get('subject', '')}\n{ticket.get('body', '')}"
-        email = str(ticket.get("customer_email") or ticket.get("email") or "").lower()
+                inner = got.get("ticket") if isinstance(got.get("ticket"), dict) else {}
+                body = _first(got, "text", default="") or _first(inner, "text", "body", default="")
+                ticket = {**inner, **{k: v for k, v in got.items() if k not in ("ticket", "text")},
+                          **{k: v for k, v in p.items() if v}}
+                if got.get("merged_into"):
+                    out = {"status": "handled",
+                           "summary": f"ticket merged into {got['merged_into']}; no action (no double refund)"}
+                    self.store.put_effect(self._k(f"outcome:{tid}"), self.pid, "outcome", out)
+                    return out
+        text = f"{ticket.get('subject', '')}\n{body}"
+        email = _customer(_first(ticket, "customer_email", "email", "customer", "requester", "from",
+                                 default=""))
         today = _date(d.get("virtual_now"))
 
         raw_order = await self._find_order(text, email, ticket)
-        order = parse_order(raw_order) if raw_order else None
+        order = parse_order(raw_order, self.cents) if raw_order else None
         prior_returns = 0
         if order:
             who = order.customer_email or email
@@ -163,8 +202,14 @@ class HaldenApp:
             in_stock = True
             for l in dec.lines:
                 if l.action == "offer_replacement":
-                    r = _unwrap(await self._once(f"replacement:{tid}:{l.line_id}", "payments_replacement",
-                                                 order_id=order.order_id, line_id=l.line_id))
+                    try:
+                        r = _unwrap(await self._once(f"replacement:{tid}:{l.line_id}",
+                                                     "payments_replacement",
+                                                     order_id=order.order_id, line_id=l.line_id))
+                    except Exception as e:  # the world may report out_of_stock as an error
+                        if "stock" not in str(e).lower():
+                            raise
+                        r = {"out_of_stock": True}
                     if _out_of_stock(r):
                         in_stock = False
             if not in_stock:
@@ -271,6 +316,8 @@ class HaldenApp:
     # -- approvals -----------------------------------------------------------
     async def on_approval(self, d: dict) -> dict:
         p = d.get("payload") or {}
+        if isinstance(p.get("data"), dict):          # webhook envelope {type, timestamp, data}
+            p = {**p["data"], "event_id": p.get("event_id") or p["data"].get("event_id")}
         eid = str(p.get("event_id") or d.get("request_id"))
         aid = str(p.get("approval_id") or p.get("approval") or p.get("id"))
         decision = str(p.get("decision") or p.get("status") or p.get("outcome") or "").lower()

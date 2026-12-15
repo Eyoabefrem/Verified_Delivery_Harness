@@ -14,6 +14,7 @@ class Settings:
     db_path: str
     repo_url: str
     port: int
+    public_url: str
 
 
 def _read_dotenv(path: str = ".env") -> dict[str, str]:
@@ -46,6 +47,7 @@ def load() -> Settings:
         db_path=os.environ.get("VDH_DB_PATH", "data/harness.db"),
         repo_url=os.environ.get("VDH_REPO_URL", ""),
         port=int(os.environ.get("VDH_PORT", "8000")),
+        public_url=os.environ.get("VDH_PUBLIC_URL", "").rstrip("/"),
     )
 
 

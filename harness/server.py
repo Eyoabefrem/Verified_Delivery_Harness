@@ -15,7 +15,9 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from . import __version__, config
-from .auth import SimHoursAuthMiddleware
+import json
+
+from .auth import SimHoursAuthMiddleware, verify_standard
 from .channel import Channel
 from .orders import OrderRunner, new_product_id
 from .router import Router
@@ -86,9 +88,43 @@ async def order_status(order_id: str) -> dict:
     if not o:
         return {"state": "failed", "stage": "unknown", "note": f"unknown order {order_id}"}
     out = {"state": o["state"], "stage": o["stage"] or o["state"], "note": o["note"] or ""}
-    if o["release"]:  # omit rather than send null
-        out["release"] = o["release"]
+    rel = o["release"]
+    if rel:  # a version string such as "1.0.0", never an object; omit rather than send null
+        out["release"] = str(rel.get("version")) if isinstance(rel, dict) else str(rel)
     return out
+
+
+@mcp.custom_route("/hooks/{product_id}", methods=["POST"])
+async def world_webhook(request: Request) -> JSONResponse:
+    """Outbound webhooks from the world (approval.decided, refund.settled), signed
+    with that run's world.webhook_secret (Standard Webhooks)."""
+    pid = request.path_params["product_id"]
+    body = await request.body()
+    o = STORE.product_order(pid)
+    if not o:
+        return JSONResponse({"error": "unknown product"}, status_code=404)
+    secret = (o["world"] or {}).get("webhook_secret", "")
+    h = {k.lower(): v for k, v in request.headers.items()}
+    reason = verify_standard(secret, None, h.get("webhook-id"), h.get("webhook-timestamp"),
+                             h.get("webhook-signature"), body, 300)
+    if reason:
+        log.warning("webhook 401 for %s: %s", pid, reason)
+        return JSONResponse({"error": reason}, status_code=401)
+    wid = h["webhook-id"]
+    try:
+        env = json.loads(body or b"{}")
+    except ValueError:
+        return JSONResponse({"error": "bad json"}, status_code=400)
+    etype = env.get("type", "")
+    data = env.get("data") or {}
+    if etype != "approval.decided":
+        return JSONResponse({"ok": True, "ignored": etype})
+    # Same webhook-id (retries) -> same request_id -> the channel answers it once.
+    out = await CHANNEL.deliver({"product_id": pid, "request_id": f"wh:{wid}", "kind": "approval.decided",
+                                 "virtual_now": env.get("timestamp"),
+                                 "payload": {**data, "event_id": data.get("event_id") or wid}})
+    log.info("webhook %s %s -> %s %s", wid, etype, out.get("status"), out.get("summary", "")[:120])
+    return JSONResponse({"ok": True, "status": out.get("status")})
 
 
 @mcp.tool()

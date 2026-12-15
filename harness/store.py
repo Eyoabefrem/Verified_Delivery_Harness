@@ -76,6 +76,12 @@ class Store:
         d["release"] = json.loads(d.pop("release_json") or "null")
         return d
 
+    def product_order(self, product_id: str) -> dict | None:
+        """The new_product order that created this product (holds its world secrets)."""
+        r = self._x("SELECT order_id FROM orders WHERE product_id=? AND kind='new_product' "
+                    "ORDER BY created_at DESC LIMIT 1", (product_id,)).fetchone()
+        return self.get_order(r["order_id"]) if r else None
+
     def update_order(self, order_id: str, *, state: str | None = None, stage: str | None = None,
                      note: str | None = None, release: dict | None = None) -> None:
         o = self.get_order(order_id)

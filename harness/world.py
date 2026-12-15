@@ -34,6 +34,15 @@ class World:
         except (ValueError, TypeError):
             return txt
 
+    async def list_tools(self) -> dict[str, dict]:
+        """{tool name: inputSchema} as this token sees them."""
+        headers = {"Authorization": f"Bearer {self.token}"}
+        async with streamablehttp_client(self.mcp_url, headers=headers) as (r, w, _):
+            async with ClientSession(r, w) as s:
+                await s.initialize()
+                res = await s.list_tools()
+        return {t.name: (t.inputSchema or {}) for t in res.tools}
+
     async def view(self) -> Any:
         return await self.call("view")
 

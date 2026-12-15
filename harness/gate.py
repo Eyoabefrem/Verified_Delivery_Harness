@@ -124,7 +124,8 @@ def _compare(case: dict, w: FakeWorld, statuses: list[str], errors: list[str]) -
             ok = list(want) == statuses
         elif key == "approvals":
             ok = sorted(_m(a["amount"]) for a in want) == sorted(a["amount"] for a in w.approvals) and \
-                all(a.get("channel", "#refund-approvals") == b["channel"] for a, b in zip(want, w.approvals))
+                all(a.get("channel", "refund-approvals").lstrip("#") == b["channel"].lstrip("#")
+                    for a, b in zip(want, w.approvals))   # the world takes names without "#"
         elif key == "refunds":
             ok = _total(want) == _total(w.refunds) and bool(want) == bool(w.refunds)
         elif key == "credits":

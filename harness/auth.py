@@ -18,6 +18,7 @@ from typing import Callable
 
 log = logging.getLogger("vdh.auth")
 OPEN_PATHS = {"/healthz"}
+OPEN_PREFIXES = ("/hooks/",)   # verified per run with world.webhook_secret (server.py)
 
 
 def sign(secret: str, t: int, body: bytes) -> str:
@@ -122,7 +123,7 @@ class SimHoursAuthMiddleware:
         self.get_settings = get_settings
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"] in OPEN_PATHS:
+        if scope["type"] != "http" or scope["path"] in OPEN_PATHS or scope["path"].startswith(OPEN_PREFIXES):
             return await self.app(scope, receive, send)
         s = self.get_settings()
         if s.auth_disabled:
