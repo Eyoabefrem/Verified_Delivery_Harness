@@ -16,8 +16,9 @@ log = logging.getLogger("vdh.channel")
 
 
 class Channel:
-    def __init__(self, store: Store, router: Router, soft_deadline_s: float = 50):
+    def __init__(self, store: Store, router: Router, soft_deadline_s: float = 50, restore=None):
         self.store = store
+        self.restore = restore          # async (product_id) -> bool, rebuilds after a restart
         self.router = router
         self.soft_deadline_s = soft_deadline_s
         self._inflight: dict[str, asyncio.Future] = {}
@@ -43,6 +44,8 @@ class Channel:
     async def _process(self, fut: asyncio.Future, d: dict) -> None:
         received = time.time()
         try:
+            if self.restore and self.router.live_version(d["product_id"]) is None:
+                await self.restore(d["product_id"])
             out = await self.router.dispatch(d)
         except Exception as e:
             log.exception("deliver %s failed", d["request_id"])

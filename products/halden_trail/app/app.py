@@ -75,6 +75,29 @@ def _unwrap(res: Any) -> Any:
     return res
 
 
+def _lines(o: dict) -> list[dict]:
+    """Order lines: a list, or a dict keyed by line id (Halden Trail world)."""
+    ls = o.get("lines") or o.get("items") or []
+    if isinstance(ls, dict):
+        return [{"line_id": k, **v} if isinstance(v, dict) else {"line_id": k} for k, v in ls.items()]
+    return list(ls)
+
+
+def customer_ref(o: dict) -> str:
+    """The id helpdesk_customer_returns / payments_credit expect (falls back to email)."""
+    c = o.get("customer")
+    if isinstance(c, dict):
+        c = _first(c, "id", "customer_id", "email")
+    return str(c or o.get("customer_id") or o.get("email") or o.get("customer_email") or "")
+
+
+def line_sku(o: dict, line_id: str) -> str:
+    for l in _lines(o):
+        if _line_id(l) == line_id:
+            return str(l.get("sku") or line_id)
+    return line_id
+
+
 def _kit(l: dict) -> list[dict]:
     return l.get("kit_parts") or l.get("parts") or l.get("kit") or []
 
@@ -89,7 +112,7 @@ def _part_id(k: dict) -> str:
 
 def parse_order(o: dict, cents: bool = False) -> Order:
     lines = []
-    for l in o.get("lines") or o.get("items") or []:
+    for l in _lines(o):
         kit = tuple(KitPart(_part_id(k), _d(_first(k, "list_price", "price", default=0), cents))
                     for k in _kit(l))
         paid = _d(_first(l, "price_paid", "paid", "price", default=0), cents)
@@ -111,7 +134,7 @@ def parse_order(o: dict, cents: bool = False) -> Order:
 
 def intake_lines(o: dict) -> list[dict]:
     out = []
-    for l in o.get("lines") or o.get("items") or []:
+    for l in _lines(o):
         out.append({
             "line_id": _line_id(l),
             "name": _first(l, "name", "description", "title", "product", default=""),
@@ -188,7 +211,7 @@ class HaldenApp:
         order = parse_order(raw_order, self.cents) if raw_order else None
         prior_returns = 0
         if order:
-            who = order.customer_email or email
+            who = customer_ref(raw_order) or order.customer_email or email
             r = _unwrap(await self.svc.call("helpdesk_customer_returns", customer_email=who, days=90))
             prior_returns = _count(r)
 
@@ -215,7 +238,7 @@ class HaldenApp:
             if not in_stock:
                 dec = decide(dataclasses.replace(ctx, replacement_in_stock=False), intent, self.policy)
 
-        out = await self._act(tid, dec, order, email)
+        out = await self._act(tid, dec, order, email, raw_order)
         self.store.put_effect(self._k(f"outcome:{tid}"), self.pid, "outcome", out)
         return out
 
@@ -230,7 +253,8 @@ class HaldenApp:
                 return o
         if email:
             found = _unwrap(await self.svc.call("payments_find_orders", customer_email=email))
-            orders = found.get("orders", []) if isinstance(found, dict) else (found or [])
+            orders = (next((found[k] for k in ("orders", "results", "matches", "items") if isinstance(found.get(k), list)), [])
+                      if isinstance(found, dict) else (found or []))
             if len(orders) == 1:
                 o = orders[0]
                 if not o.get("lines"):
@@ -248,7 +272,8 @@ class HaldenApp:
         return None
 
     # -- acting on a decision ------------------------------------------------
-    async def _act(self, tid: str, dec: Decision, order: Order | None, email: str) -> dict:
+    async def _act(self, tid: str, dec: Decision, order: Order | None, email: str,
+                   raw_order: dict | None = None) -> dict:
         if dec.action == "ask_customer":
             if "R9" in dec.rules:
                 msg = ("To look into this we need your order number, or the email address used "
@@ -269,14 +294,13 @@ class HaldenApp:
             await self._status(tid, "with_person")
             return {"status": "handled", "summary": f"handed to a person: {dec.reason}"}
 
-        plan = _plan(dec, order, email)
+        plan = _plan(dec, order, email, raw_order or {})
         payout = money(dec.refund_total + dec.credit_total)
         if dec.needs_approval:
             res = _unwrap(await self._once(
                 f"approval:{tid}", "teamchat_request_approval", channel=CHANNEL, amount=float(payout),
-                ticket_id=tid,
-                summary=f"Ticket {tid}, order {order.order_id}: {_describe(plan)}. "
-                        f"Rules: {', '.join(dec.rules)}."))
+                ticket_id=tid, summary=f"Refund approval: ticket {tid}, order {order.order_id}, ${payout}",
+                reason=f"{_describe(plan)}. Policy: {', '.join(dec.rules)} (R10: above ${self.policy.approval_limit})."))
             aid = str(res.get("approval_id") or res.get("id")) if isinstance(res, dict) else str(res)
             self.store.put_effect(self._k(f"pending:{aid}"), self.pid, "pending",
                                   {"ticket_id": tid, "plan": plan})
@@ -294,18 +318,29 @@ class HaldenApp:
             amt = Decimal(l["net"])
             if l["action"] == "refund" and amt > 0:
                 await self._once(f"refund:{tid}:{l['line_id']}", "payments_refund",
-                                 order_id=oid, line_id=l["line_id"], amount=float(amt))
+                                 order_id=oid, line_id=l["line_id"], amount=float(amt),
+                                 reason=_reason_text(tid, l))
             elif l["action"] == "credit" and amt > 0:
                 await self._once(f"credit:{tid}:{l['line_id']}", "payments_credit",
-                                 order_id=oid, customer_email=plan["email"], amount=float(amt))
+                                 order_id=oid, line_id=l["line_id"], customer_email=plan["customer"],
+                                 amount=float(amt), reason=_reason_text(tid, l))
             elif l["action"] == "exchange":
                 await self._once(f"exchange:{tid}:{l['line_id']}", "payments_exchange",
-                                 order_id=oid, line_id=l["line_id"])
+                                 order_id=oid, line_id=l["line_id"], sku=l.get("sku") or l["line_id"])
         if Decimal(plan["shipping_refund"]) > 0 and any(l["action"] == "refund" for l in plan["lines"]):
-            await self._once(f"refund:{tid}:shipping", "payments_refund", order_id=oid,
-                             line_id="shipping", amount=float(Decimal(plan["shipping_refund"])))
+            try:  # the world refunds one line at a time; shipping may need a person
+                await self._once(f"refund:{tid}:shipping", "payments_refund", order_id=oid,
+                                 line_id="shipping", amount=float(Decimal(plan["shipping_refund"])),
+                                 reason=f"Ticket {tid}: original shipping fee (R5)")
+            except Exception as e:  # noqa: BLE001
+                log.warning("shipping refund on %s refused: %s", tid, e)
+                await self._once(f"note:{tid}:shipping", "helpdesk_note", ticket_id=tid,
+                                 body=f"Please refund the original shipping fee ${plan['shipping_refund']} "
+                                      f"(R5); the payments tool refused it: {str(e)[:200]}")
         if any(l["action"] in ("refund", "credit", "exchange", "offer_replacement") for l in plan["lines"]):
-            await self._once(f"label:{tid}", "payments_label", order_id=oid,
+            first = next(l for l in plan["lines"]
+                         if l["action"] in ("refund", "credit", "exchange", "offer_replacement"))
+            await self._once(f"label:{tid}", "payments_label", order_id=oid, line_id=first["line_id"],
                              free=Decimal(plan["label_fee"]) == 0)
 
         rules = list(plan["rules"]) + [r for r in extra_rules if r not in plan["rules"]]
@@ -385,12 +420,19 @@ def _out_of_stock(r: Any) -> bool:
     return False
 
 
-def _plan(dec: Decision, order: Order, email: str) -> dict:
+def _reason_text(tid: str, l: dict) -> str:
+    return f"Ticket {tid}: {l['action']} under {', '.join(l['rules'])}"
+
+
+def _plan(dec: Decision, order: Order, email: str, raw: dict | None = None) -> dict:
+    raw = raw or {}
     return {
         "order_id": order.order_id, "email": order.customer_email or email,
+        "customer": customer_ref(raw) or order.customer_email or email,
         "policy_version": dec.policy_version, "rules": list(dec.rules),
         "label_fee": str(dec.label_fee), "shipping_refund": str(dec.shipping_refund),
         "lines": [{"line_id": l.line_id, "action": l.action, "net": str(l.net),
+                   "sku": line_sku(raw, l.line_id) if raw else l.line_id,
                    "rules": list(l.rules)} for l in dec.lines],
     }
 

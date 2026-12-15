@@ -31,7 +31,7 @@ STORE = Store(SETTINGS.db_path)
 ROUTER = Router()
 RUNNER = OrderRunner(STORE, ROUTER, SETTINGS.repo_url)
 # Answer before the scenario's per-delivery deadline (60 s default, 120 s Halden Trail).
-CHANNEL = Channel(STORE, ROUTER, soft_deadline_s=50)
+CHANNEL = Channel(STORE, ROUTER, soft_deadline_s=50, restore=RUNNER.restore)
 
 # Host-header (DNS-rebinding) protection is off: every request must already carry
 # the Bearer secret and a fresh HMAC signature (auth.py), and the public tunnel

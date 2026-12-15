@@ -26,13 +26,14 @@ class World:
                 res = await s.call_tool(tool, args or {})
         if res.isError:
             raise RuntimeError(f"world tool {tool} failed: {_text(res)}")
-        if getattr(res, "structuredContent", None):
-            return res.structuredContent
-        txt = _text(res)
-        try:
-            return json.loads(txt)
-        except (ValueError, TypeError):
-            return txt
+        out = getattr(res, "structuredContent", None)
+        if not out:
+            txt = _text(res)
+            try:
+                out = json.loads(txt)
+            except (ValueError, TypeError):
+                return txt
+        return unwrap_envelope(tool, out)
 
     async def list_tools(self) -> dict[str, dict]:
         """{tool name: inputSchema} as this token sees them."""
@@ -55,6 +56,33 @@ class World:
     async def report_change_live(self, order_id: str, version: str, commit_sha: str) -> Any:
         return await self.call("report_change_live",
                                {"order_id": order_id, "version": version, "commit_sha": commit_sha})
+
+
+class WorldToolError(RuntimeError):
+    def __init__(self, tool: str, code: str, detail: Any = None):
+        super().__init__(f"{tool}: {code} {json.dumps(detail, default=str)[:300] if detail else ''}")
+        self.tool, self.code, self.detail = tool, code, detail
+
+
+def unwrap_envelope(tool: str, out: Any) -> Any:
+    """World answers {"ok", "data": {"status", "replayed", "response"}, "error"}.
+    Return the response; raise WorldToolError when either level reports an error
+    (the message carries the code, e.g. 503/unavailable/out_of_stock)."""
+    if not (isinstance(out, dict) and "data" in out and ("ok" in out or "error" in out)):
+        return out
+    if out.get("ok") is False or out.get("error"):
+        err = out.get("error")
+        code = err.get("code") if isinstance(err, dict) else str(err or "error")
+        raise WorldToolError(tool, str(code), err)
+    data = out.get("data")
+    if isinstance(data, dict) and "response" in data:
+        resp = data.get("response")
+        if str(data.get("status", "ok")).lower() == "error" or (isinstance(resp, dict) and "error" in resp
+                                                                and len(resp) <= 3):
+            code = resp.get("error") if isinstance(resp, dict) else "error"
+            raise WorldToolError(tool, str(code), resp)
+        return resp
+    return data
 
 
 def _text(res) -> str:

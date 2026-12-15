@@ -25,7 +25,7 @@ MUTATING = {
 
 # Our logical argument name -> names a world schema might use instead.
 SYNONYMS = {
-    "customer_email": ["customer", "email", "customer_id", "customer_email"],
+    "customer_email": ["customer", "email", "customer_id", "customer_email", "query"],
     "order_id": ["order_id", "order", "id"],
     "line_id": ["line_id", "line", "item_id", "line_number", "sku"],
     "amount": ["amount_cents", "amount"],
@@ -46,7 +46,8 @@ class ServiceUnavailable(Exception):
 def _transient(e: Exception) -> bool:
     s = str(e).lower()
     return isinstance(e, (ServiceUnavailable, TimeoutError, ConnectionError)) or \
-        "503" in s or "unavailable" in s or "timeout" in s or "timed out" in s
+        any(w in s for w in ("503", "502", "504", "unavailable", "timeout", "timed out", "brownout",
+                             "temporarily", "try again", "overloaded", "outage"))
 
 
 def to_cents(x) -> int:

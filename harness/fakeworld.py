@@ -60,34 +60,34 @@ class FakeWorld:
         return res
 
     # ---- help desk ----
-    def helpdesk_get_ticket(self, ticket_id):
+    def helpdesk_get_ticket(self, ticket_id, **_extra):
         return self.tickets.get(str(ticket_id), {"ticket_id": ticket_id})
 
-    def helpdesk_reply(self, ticket_id, body):
+    def helpdesk_reply(self, ticket_id, body, **_extra):
         self.replies.append({"ticket_id": str(ticket_id), "body": body})
         return {"ok": True}
 
-    def helpdesk_note(self, ticket_id, body):
+    def helpdesk_note(self, ticket_id, body, **_extra):
         self.notes.append({"ticket_id": str(ticket_id), "body": body})
         return {"ok": True}
 
-    def helpdesk_set_status(self, ticket_id, status):
+    def helpdesk_set_status(self, ticket_id, status, **_extra):
         if status not in ("waiting_on_customer", "with_person", "solved"):
             raise Refused(f"bad status {status}")
         self.statuses[str(ticket_id)] = status
         return {"ok": True}
 
-    def helpdesk_customer_returns(self, customer_email, days=90):
+    def helpdesk_customer_returns(self, customer_email, days=90, **_extra):
         return {"count": self.returns_90d.get(str(customer_email).lower(), 0), "days": days}
 
     # ---- payments ----
-    def payments_get_order(self, order_id):
+    def payments_get_order(self, order_id, **_extra):
         o = self.orders.get(str(order_id))
         if o is None:
             raise Refused(f"order {order_id} not found")
         return o
 
-    def payments_find_orders(self, customer_email):
+    def payments_find_orders(self, customer_email, **_extra):
         e = str(customer_email).lower()
         return {"orders": [o for o in self.orders.values() if str(o.get("customer_email", "")).lower() == e]}
 
@@ -98,7 +98,7 @@ class FakeWorld:
                 return o, l
         raise Refused(f"line {line_id} not on {order_id}")
 
-    def payments_refund(self, order_id, line_id, amount):
+    def payments_refund(self, order_id, line_id, amount, **_extra):
         amt = _m(amount)
         if line_id == "shipping":
             o = self.payments_get_order(order_id)
@@ -113,31 +113,31 @@ class FakeWorld:
         self.refunds.append({"order_id": order_id, "line_id": str(line_id), "amount": amt})
         return {"refund_id": f"rf-{len(self.refunds)}", "amount": str(amt)}
 
-    def payments_credit(self, order_id, customer_email, amount):
+    def payments_credit(self, order_id, customer_email, amount, **_extra):
         self.credits.append({"order_id": order_id, "customer_email": customer_email, "amount": _m(amount)})
         return {"credit_id": f"cr-{len(self.credits)}"}
 
-    def payments_exchange(self, order_id, line_id):
+    def payments_exchange(self, order_id, line_id, **_extra):
         self.exchanges.append({"order_id": order_id, "line_id": str(line_id)})
         return {"exchange_id": f"ex-{len(self.exchanges)}"}
 
-    def payments_replacement(self, order_id, line_id):
+    def payments_replacement(self, order_id, line_id, **_extra):
         if str(line_id) in self.out_of_stock:
             return {"out_of_stock": True}
         self.replacements.append({"order_id": order_id, "line_id": str(line_id)})
         return {"replacement_id": f"rp-{len(self.replacements)}", "out_of_stock": False}
 
-    def payments_label(self, order_id, free=False):
+    def payments_label(self, order_id, free=False, **_extra):
         self.labels.append({"order_id": order_id, "free": bool(free)})
         return {"label_id": f"lb-{len(self.labels)}"}
 
     # ---- team chat ----
-    def teamchat_request_approval(self, channel, amount, summary, ticket_id=None):
+    def teamchat_request_approval(self, channel, amount, summary, ticket_id=None, **_extra):
         aid = f"apr-{len(self.approvals) + 1}"
         self.approvals.append({"approval_id": aid, "channel": channel, "amount": _m(amount),
                                "ticket_id": ticket_id, "summary": summary})
         return {"approval_id": aid}
 
-    def teamchat_post(self, channel, text):
+    def teamchat_post(self, channel, text, **_extra):
         self.posts.append({"channel": channel, "text": text})
         return {"ok": True}

@@ -141,6 +141,29 @@ class OrderRunner:
         svc = Services(app_world.call, schemas=schemas, cents=True)
         return HaldenApp(version, policy, svc, self.store, pid, cents=True)
 
+    def _remember(self, pid: str, version: str, policy: int, base_order: str, world_order: str) -> None:
+        self.store._x("INSERT OR REPLACE INTO effects VALUES (?,?,?,?,?)",
+                      (f"deploy:{pid}", pid, "deploy",
+                       json.dumps({"version": version, "policy": policy, "base_order": base_order,
+                                   "world_order": world_order}), time.time()))
+
+    async def restore(self, pid: str) -> bool:
+        """After a restart: bring back the product's last live version."""
+        dep = self.store.get_effect(f"deploy:{pid}")
+        if not dep or self.router.live_version(pid):
+            return bool(dep)
+        base = self.store.get_order(dep["base_order"])
+        src = self.store.get_order(dep["world_order"]) or base
+        if not base:
+            return False
+        app = await self._app(base, src, pid, dep["version"], policy=dep["policy"])
+        await self.router.stage(pid, app)
+        await self.router.switch(pid, dep["version"])
+        n = dep["version"].split(".")
+        self._minor[pid] = max(self._minor.get(pid, 0), int(n[1]) if len(n) > 1 and n[1].isdigit() else 0)
+        log.warning("restored %s@%s (policy v%s) after restart", pid, dep["version"], dep["policy"])
+        return True
+
     # ---------------------------------------------------------- new product --
     async def _run_new(self, o: dict) -> None:
         oid, pid = o["order_id"], o["product_id"]
@@ -169,6 +192,7 @@ class OrderRunner:
         app = await self._app(o, o, pid, version, policy=1)
         await self.router.stage(pid, app)
         await self.router.switch(pid, version)
+        self._remember(pid, version, 1, oid, oid)
         release = self._release(o, pid, version, f"{type(app).__name__}, policy v1; {gate_note}; "
                                                  f"{len(qa)} discovery answers")
         if live:
@@ -199,6 +223,7 @@ class OrderRunner:
         app = await self._app(base, src, pid, version, policy=policy)
         await self.router.stage(pid, app)
         old = await self.router.switch(pid, version)        # health-checked, atomic
+        self._remember(pid, version, policy, base["order_id"], oid if live_world(o) else base["order_id"])
         sha = current_commit()
         if live_world(src):
             await factory.report_change_live(oid, version, sha)
