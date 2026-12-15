@@ -63,13 +63,12 @@ async def submit_order(order_id: str, run_id: str, kind: str, client_name: str,
                        model_gateway: dict | None = None) -> dict:
     """Accept a new_product or change order; work continues in the background."""
     existing = STORE.get_order(order_id)
-    if existing:
-        return {"accepted": True, "product_id": existing["product_id"],
-                "message": f"order {order_id} already received (state={existing['state']})"}
+    if existing:  # same order_id = same order: answer exactly as the first time
+        return {"accepted": True, "product_id": existing["product_id"], "message": "order accepted"}
     if kind not in ("new_product", "change"):
-        return {"accepted": False, "product_id": product_id, "message": f"unknown kind {kind!r}"}
+        return {"accepted": False, "product_id": product_id or "", "message": f"unknown kind {kind!r}"}
     if kind == "change" and not product_id:
-        return {"accepted": False, "product_id": None, "message": "change order needs product_id"}
+        return {"accepted": False, "product_id": "", "message": "change order needs product_id"}
 
     order = dict(order_id=order_id, run_id=run_id, kind=kind, client_name=client_name,
                  request_text=request_text, world=world, virtual_now=virtual_now,
@@ -85,8 +84,11 @@ async def order_status(order_id: str) -> dict:
     """Current state of an order."""
     o = STORE.get_order(order_id)
     if not o:
-        return {"state": "failed", "stage": None, "note": f"unknown order {order_id}", "release": None}
-    return {"state": o["state"], "stage": o["stage"], "note": o["note"], "release": o["release"]}
+        return {"state": "failed", "stage": "unknown", "note": f"unknown order {order_id}"}
+    out = {"state": o["state"], "stage": o["stage"] or o["state"], "note": o["note"] or ""}
+    if o["release"]:  # omit rather than send null
+        out["release"] = o["release"]
+    return out
 
 
 @mcp.tool()
