@@ -10,6 +10,7 @@ not even reach the world.
 """
 from __future__ import annotations
 
+import asyncio
 import dataclasses
 import logging
 from datetime import date, datetime, timezone
@@ -187,11 +188,16 @@ class HaldenApp:
             return {"status": prior["status"], "summary": f"already processed: {prior['summary']}"}
 
         ticket = dict(p)
+        prefetched: dict[str, Any] = {}
         body = _first(p, "text", "body", default="")
         if not body:
             # helpdesk_get_ticket -> {ticket_id, ticket, text, replies, merged_into};
             # the customer's message is the TOP-LEVEL text (ticket.text is often empty).
+            pre = p.get("order_id")
+            pre_task = (asyncio.create_task(self._get_order(str(pre))) if pre else None)
             got = await self.svc.call("helpdesk_get_ticket", ticket_id=tid)
+            if pre_task is not None:
+                prefetched[str(pre)] = await pre_task
             if isinstance(got, dict):
                 inner = got.get("ticket") if isinstance(got.get("ticket"), dict) else {}
                 body = _first(got, "text", default="") or _first(inner, "text", "body", default="")
@@ -207,7 +213,7 @@ class HaldenApp:
                                  default=""))
         today = _date(d.get("virtual_now"))
 
-        raw_order = await self._find_order(text, email, ticket)
+        raw_order = await self._find_order(text, email, ticket, prefetched)
         order = parse_order(raw_order, self.cents) if raw_order else None
         prior_returns = 0
         if order:
@@ -238,18 +244,25 @@ class HaldenApp:
             if not in_stock:
                 dec = decide(dataclasses.replace(ctx, replacement_in_stock=False), intent, self.policy)
 
-        out = await self._act(tid, dec, order, email, raw_order)
+        recipient = str(_first(ticket, "customer", "customer_id", default="") or "")
+        out = await self._act(tid, dec, order, email, raw_order, recipient)
         self.store.put_effect(self._k(f"outcome:{tid}"), self.pid, "outcome", out)
         return out
 
-    async def _find_order(self, text: str, email: str, ticket: dict) -> dict | None:
+    async def _get_order(self, ref: str) -> dict | None:
+        try:
+            o = _unwrap(await self.svc.call("payments_get_order", order_id=ref))
+        except Exception:  # noqa: BLE001  unknown order number
+            return None
+        return o if isinstance(o, dict) and (o.get("order_id") or o.get("id") or o.get("lines")) else None
+
+    async def _find_order(self, text: str, email: str, ticket: dict,
+                          prefetched: dict | None = None) -> dict | None:
+        prefetched = prefetched or {}
         refs = [str(ticket[k]) for k in ("order_id", "order_number") if ticket.get(k)] + order_refs(text)
-        for ref in refs:
-            try:
-                o = _unwrap(await self.svc.call("payments_get_order", order_id=ref))
-            except Exception:
-                continue
-            if isinstance(o, dict) and (o.get("order_id") or o.get("id") or o.get("lines")):
+        for ref in dict.fromkeys(refs):
+            o = prefetched[ref] if ref in prefetched else await self._get_order(ref)
+            if o is not None:
                 return o
         if email:
             found = _unwrap(await self.svc.call("payments_find_orders", customer_email=email))
@@ -273,7 +286,7 @@ class HaldenApp:
 
     # -- acting on a decision ------------------------------------------------
     async def _act(self, tid: str, dec: Decision, order: Order | None, email: str,
-                   raw_order: dict | None = None) -> dict:
+                   raw_order: dict | None = None, recipient: str = "") -> dict:
         if dec.action == "ask_customer":
             if "R9" in dec.rules:
                 msg = ("To look into this we need your order number, or the email address used "
@@ -295,6 +308,8 @@ class HaldenApp:
             return {"status": "handled", "summary": f"handed to a person: {dec.reason}"}
 
         plan = _plan(dec, order, email, raw_order or {})
+        if order is not None and order.gift and recipient:
+            plan["customer"] = recipient      # R8: credit to the gift recipient, not the buyer
         payout = money(dec.refund_total + dec.credit_total)
         if dec.needs_approval:
             res = _unwrap(await self._once(
@@ -382,7 +397,7 @@ class HaldenApp:
         self.store.put_effect(self._k(f"decided:{aid}"), self.pid, "decided",
                               {"decision": "approved" if approved else "rejected"})
         self.store.put_effect(self._k(f"event:{eid}"), self.pid, "event", {"aid": aid})
-        self.store.put_effect(self._k(f"outcome:{tid}"), self.pid, "outcome",
+        self.store.set_effect(self._k(f"outcome:{tid}"), self.pid, "outcome",
                               {"status": "handled", "summary": summary})
         return {"status": "handled", "summary": summary}
 

@@ -30,7 +30,7 @@ async def test_approval_flow_duplicate_event_and_resend():
                 approval("a3", "ev-9"),                                   # duplicate event
                 ticket("a4", "Order BX-5001, the bag is unused, please refund me."),  # re-sent
             ],
-            "expect": {"statuses": ["deferred", "handled", "handled", "deferred"],
+            "expect": {"statuses": ["deferred", "handled", "handled", "handled"],   # re-send after approval: current outcome
                        "approvals": [{"amount": "292.00"}], "refunds": [{"amount": "292.00"}],
                        "ticket_status": "solved", "reply_cites": ["R1", "R5", "R10"],
                        "reply_signed": "Halden Trail Support"}}

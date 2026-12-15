@@ -46,7 +46,8 @@ DEFECT = ("defect", "stopped working", "broke", "faulty", "doesn't work", "does 
           "fraying", "unravel", "came undone", "coming undone", "split", "tear ", "tore", "ripped",
           "snapped", "buckle", "strap broke", "rusted", "rusty", "corrod", "dead on arrival", "doa",
           "manufacturing", "poor quality", "poorly made", "workmanship", "flaw", "glitch", "short circuit",
-          "too dim", "dimmed", "flicker", "won't charge", "doesn't charge", "battery died", "cracked")
+          "too dim", "dimmed", "hole", "worn through", "wore through", "came off", "fell off",
+          "pilling", "pilled", "came unstitched", "unstitched", "stitching", "sole came", "sole separated", "flicker", "won't charge", "doesn't charge", "battery died", "cracked")
 UNUSED = ("unused", "unworn", "never used", "never worn", "not used", "not worn", "tags on",
           "tags still", "tags attached", "brand new", "unopened", "original packaging",
           "still in the box", "never opened", "haven't used", "have not used", "didn't use")

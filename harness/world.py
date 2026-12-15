@@ -12,18 +12,19 @@ from typing import Any
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
+from .mcpconn import SharedSession
+
 
 class World:
     def __init__(self, mcp_url: str, token: str):
         self.mcp_url = mcp_url
         self.token = token
+        # one session reused by every call (a new session per call was the
+        # main cause of the run-2 timeouts)
+        self._conn = SharedSession(mcp_url, {"Authorization": f"Bearer {token}"})
 
     async def call(self, tool: str, args: dict[str, Any] | None = None) -> Any:
-        headers = {"Authorization": f"Bearer {self.token}"}
-        async with streamablehttp_client(self.mcp_url, headers=headers) as (r, w, _):
-            async with ClientSession(r, w) as s:
-                await s.initialize()
-                res = await s.call_tool(tool, args or {})
+        res = await self._conn.call_tool(tool, args or {})
         if res.isError:
             raise RuntimeError(f"world tool {tool} failed: {_text(res)}")
         out = getattr(res, "structuredContent", None)

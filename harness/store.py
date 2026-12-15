@@ -135,6 +135,11 @@ class Store:
                       (idem_key, product_id, kind, json.dumps(result), time.time()))
         return cur.rowcount == 1
 
+    def set_effect(self, idem_key: str, product_id: str, kind: str, result: dict) -> None:
+        """Upsert: for records that legitimately change (a ticket's latest outcome)."""
+        self._x("INSERT OR REPLACE INTO effects VALUES (?,?,?,?,?)",
+                (idem_key, product_id, kind, json.dumps(result), time.time()))
+
     def effects_with_prefix(self, prefix: str) -> list[tuple[str, dict]]:
         rows = self._x("SELECT idem_key, result_json FROM effects WHERE idem_key LIKE ?",
                        (prefix.replace("%", r"\%") + "%",)).fetchall()

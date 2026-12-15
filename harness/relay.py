@@ -24,6 +24,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from . import config
+from .mcpconn import SharedSession
 from .world import unwrap_envelope
 
 config.load()  # apply .env before the server module reads settings
@@ -74,7 +75,23 @@ def _call_parts(item: dict) -> tuple[str | None, dict]:
     return None, {}
 
 
-async def _call_tool(name: str, args: dict) -> dict:
+REPLY_MARGIN_S = 8                # time kept for endpoint_reply to reach Sim Hours
+
+
+def _time_left(item: dict) -> float | None:
+    """Seconds until the item's deadline, less the reply margin (None if unknown)."""
+    ms = item.get("deadline_ms")
+    if isinstance(ms, (int, float)) and ms > 0:
+        return ms / 1000 - time.time() - REPLY_MARGIN_S
+    return None
+
+
+async def _call_tool(name: str, args: dict, within_s: float | None = None) -> dict:
+    if name == "deliver":   # deadline-aware: answer "deferred" before the item expires
+        return await server.CHANNEL.deliver(
+            dict(product_id=args.get("product_id"), request_id=args.get("request_id"),
+                 kind=args.get("kind"), virtual_now=args.get("virtual_now"),
+                 payload=args.get("payload") or {}), answer_within_s=within_s)
     fn = TOOLS.get(name)
     if fn is None:
         raise KeyError(f"unknown tool {name}")
@@ -83,7 +100,7 @@ async def _call_tool(name: str, args: dict) -> dict:
     return await fn(**{k: v for k, v in args.items() if k in allowed})
 
 
-async def _webhook(item: dict) -> dict:
+async def _webhook(item: dict, within_s: float | None = None) -> dict:
     """World event (approval.decided, refund.settled) delivered through the relay."""
     body = _first(item, "args", "payload", "body", "webhook", "data", default={}) or {}
     if isinstance(body, str):
@@ -109,7 +126,7 @@ async def _webhook(item: dict) -> dict:
     out = await server.CHANNEL.deliver({
         "product_id": pid, "request_id": f"wh:{_first(body, 'webhook_id', default=wid)}",
         "kind": "approval.decided", "virtual_now": env.get("timestamp"),
-        "payload": {**data, "event_id": data.get("event_id") or wid}})
+        "payload": {**data, "event_id": data.get("event_id") or wid}}, answer_within_s=within_s)
     log.info("webhook %s approval.decided -> %s %s", wid, out.get("status"), out.get("summary", "")[:120])
     return {"ok": True, "status": out.get("status")}
 
@@ -119,6 +136,8 @@ class Relay:
         self.url, self.key = url, key
         self.done: dict[str, dict] = {}      # message_id -> reply already sent (re-offers)
         self.tasks: set[asyncio.Task] = set()
+        # replies go on their own session, never queued behind a 20 s long-poll
+        self.reply_conn = SharedSession(url, {"Authorization": f"Bearer {key}"})
 
     async def handle(self, s: ClientSession, item: dict) -> None:
         mid = str(_first(item, "message_id", "id"))
@@ -131,12 +150,12 @@ class Relay:
                 name, args = _call_parts(item)
                 out = await _call_tool(name, args) if name in TOOLS else await server.describe()
             elif kind == "webhook":
-                out = await _webhook(item)
+                out = await _webhook(item, _time_left(item))
             else:
                 name, args = _call_parts(item)
                 if not name:
                     raise ValueError(f"no tool in item kind={kind}")
-                out = await _call_tool(name, args)
+                out = await _call_tool(name, args, _time_left(item))
             reply = {"output": out}
         except Exception as e:  # noqa: BLE001
             log.exception("relay item %s (%s) failed", mid, kind)
@@ -146,15 +165,11 @@ class Relay:
 
     async def _reply(self, s: ClientSession, mid: str, reply: dict) -> None:
         args = {"message_id": mid, **reply}
-        try:
+        try:   # the dedicated reply session (falls back to a fresh one by itself)
+            status = _result(await self.reply_conn.call_tool("endpoint_reply", args))
+        except Exception as e:  # noqa: BLE001  last resort: the poller's session
+            log.warning("reply %s failed (%s); retrying on the poller session", mid, e)
             status = _result(await s.call_tool("endpoint_reply", args))
-        except Exception as e:  # noqa: BLE001  session dropped: reply on a fresh one
-            log.warning("reply %s failed (%s); retrying on a new connection", mid, e)
-            async with streamablehttp_client(self.url, headers={"Authorization": f"Bearer {self.key}"},
-                                             timeout=60) as (r, w, _):
-                async with ClientSession(r, w) as s2:
-                    await s2.initialize()
-                    status = _result(await s2.call_tool("endpoint_reply", args))
         log.info("reply %s -> %s", mid, status.get("status") if isinstance(status, dict) else status)
 
     async def poller(self, n: int) -> None:
@@ -175,12 +190,14 @@ class Relay:
                                 continue
                             _log_item(item)
                             mid = str(_first(item, "message_id", "id"))
-                            await s.call_tool("endpoint_inbox_ack", {"message_id": mid})
                             log.info("poller %d got %s %s", n, _first(item, "kind", "type"),
                                      _call_parts(item)[0] or "")
+                            # start work at once; the ack runs alongside (handling is
+                            # idempotent, so a re-offer is harmless)
                             t = asyncio.create_task(self.handle(s, item))
                             self.tasks.add(t)
                             t.add_done_callback(self.tasks.discard)
+                            await s.call_tool("endpoint_inbox_ack", {"message_id": mid})
             except asyncio.CancelledError:
                 raise
             except Exception as e:  # noqa: BLE001

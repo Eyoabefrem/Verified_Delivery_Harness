@@ -16,14 +16,16 @@ log = logging.getLogger("vdh.channel")
 
 
 class Channel:
-    def __init__(self, store: Store, router: Router, soft_deadline_s: float = 50, restore=None):
+    def __init__(self, store: Store, router: Router, soft_deadline_s: float = 40, restore=None):
         self.store = store
         self.restore = restore          # async (product_id) -> bool, rebuilds after a restart
         self.router = router
         self.soft_deadline_s = soft_deadline_s
         self._inflight: dict[str, asyncio.Future] = {}
 
-    async def deliver(self, d: dict) -> dict:
+    async def deliver(self, d: dict, answer_within_s: float | None = None) -> dict:
+        """answer_within_s: time left before the caller's deadline (the relay knows
+        it from the item); the answer falls back to "deferred" before then."""
         rid = d["request_id"]
         key = (d.get("product_id") or "", rid)
         prior = self.store.get_delivery_result(rid, key[0])
@@ -35,7 +37,9 @@ class Channel:
             self._inflight[key] = fut
             asyncio.create_task(self._process(fut, d))
         try:
-            return await asyncio.wait_for(asyncio.shield(fut), self.soft_deadline_s)
+            limit = self.soft_deadline_s if answer_within_s is None else \
+                max(2.0, min(self.soft_deadline_s, answer_within_s))
+            return await asyncio.wait_for(asyncio.shield(fut), limit)
         except asyncio.TimeoutError:
             # Work continues; a retry with the same request_id gets the stored result.
             return {"request_id": rid, "status": "deferred",
