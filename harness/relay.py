@@ -85,13 +85,16 @@ async def _call_tool(name: str, args: dict) -> dict:
 
 async def _webhook(item: dict) -> dict:
     """World event (approval.decided, refund.settled) delivered through the relay."""
-    body = _first(item, "payload", "body", "webhook", "data", default={}) or {}
+    body = _first(item, "args", "payload", "body", "webhook", "data", default={}) or {}
     if isinstance(body, str):
         try:
             body = json.loads(body)
         except ValueError:
             body = {}
-    env = body if "type" in body else {**body, "type": _first(item, "event", "type", default="")}
+    if isinstance(body.get("body"), (dict, str)) and "type" not in body:   # nested raw webhook body
+        inner = body["body"]
+        body = {**body, **(json.loads(inner) if isinstance(inner, str) else inner)}
+    env = body if "type" in body else {**body, "type": _first(item, "event", "tool", default="")}
     etype = env.get("type", "")
     data = env.get("data") if isinstance(env.get("data"), dict) else {}
     wid = str(_first(item, "webhook_id", "message_id", "id", default="") or

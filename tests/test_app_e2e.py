@@ -83,3 +83,21 @@ async def test_unidentified_only_asks():
                        "reply_cites": ["R9"]}}
     r = await run_case(case)
     assert r["passed"], (r["failed_fields"], r["actual"])
+
+
+async def test_lost_webhook_is_settled_by_polling():
+    """No approval.decided ever arrives; polling team chat settles it exactly once."""
+    from harness.fakeworld import FakeWorld
+    from harness.store import Store
+    from products.halden_trail.app.app import HaldenApp
+    from products.halden_trail.app.services import Services
+
+    w = FakeWorld({"orders": [order()]}, {"T-77": {"ticket_id": "T-77", "customer_email": "kim@example.com",
+                                                   "body": "Order BX-5001, unused, refund please"}})
+    w.teamchat_get_approval = lambda approval_id, **_: {"approval_id": approval_id, "decision": "approved"}
+    app = HaldenApp("t", 1, Services(w.call, base_delay=0.01), Store(":memory:"), "p")
+    out = await app.handle(ticket("p1", "Order BX-5001, unused, refund please"))
+    assert out["status"] == "deferred"
+    assert await app.poll_approvals() == 1
+    assert await app.poll_approvals() == 0          # nothing pending: no second refund
+    assert [str(r["amount"]) for r in w.refunds] == ["292.00"]

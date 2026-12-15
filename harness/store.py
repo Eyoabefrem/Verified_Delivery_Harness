@@ -123,6 +123,11 @@ class Store:
                       (idem_key, product_id, kind, json.dumps(result), time.time()))
         return cur.rowcount == 1
 
+    def effects_with_prefix(self, prefix: str) -> list[tuple[str, dict]]:
+        rows = self._x("SELECT idem_key, result_json FROM effects WHERE idem_key LIKE ?",
+                       (prefix.replace("%", r"\%") + "%",)).fetchall()
+        return [(r["idem_key"], json.loads(r["result_json"])) for r in rows]
+
     # ---- ledger -------------------------------------------------------
     def ledger(self, **row: Any) -> None:
         cols = ",".join(row)

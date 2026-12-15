@@ -386,6 +386,27 @@ class HaldenApp:
                               {"status": "handled", "summary": summary})
         return {"status": "handled", "summary": summary}
 
+    async def poll_approvals(self) -> int:
+        """Safety net for lost approval webhooks: ask team chat about pending ones."""
+        acted = 0
+        for key, _ in self.store.effects_with_prefix(self._k("pending:")):
+            aid = key.rsplit(":", 1)[-1]
+            if self.store.get_effect(self._k(f"decided:{aid}")) is not None:
+                continue
+            try:
+                res = await self.svc.call("teamchat_get_approval", approval_id=aid)
+            except Exception as e:  # noqa: BLE001
+                log.debug("get_approval %s: %s", aid, e)
+                continue
+            res = res.get("approval", res) if isinstance(res, dict) else {}
+            decision = str(res.get("decision") or res.get("status") or "").lower()
+            if decision in ("approved", "rejected", "denied", "declined"):
+                await self.on_approval({"kind": "approval.decided", "request_id": f"poll:{aid}",
+                                        "payload": {"approval_id": aid, "decision": decision,
+                                                    "event_id": f"poll:{aid}"}})
+                acted += 1
+        return acted
+
     # -- help desk helpers -----------------------------------------------------
     async def _reply(self, tid: str, stage: str, body: str, rules: list[str]) -> None:
         cite = ", ".join(RULE_NAMES.get(r, r) for r in rules)

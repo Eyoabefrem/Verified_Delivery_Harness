@@ -68,6 +68,7 @@ class OrderRunner:
         self.repo_url = repo_url
         self._tasks: dict[str, asyncio.Task] = {}
         self._minor: dict[str, int] = {}
+        self._pollers: dict[str, asyncio.Task] = {}
 
     def start(self, order_id: str) -> None:
         if order_id in self._tasks:
@@ -139,7 +140,25 @@ class OrderRunner:
         DATA.mkdir(exist_ok=True)
         (DATA / f"world_tools_{o['run_id']}.json").write_text(json.dumps(schemas, indent=2), encoding="utf-8")
         svc = Services(app_world.call, schemas=schemas, cents=True)
-        return HaldenApp(version, policy, svc, self.store, pid, cents=True)
+        app = HaldenApp(version, policy, svc, self.store, pid, cents=True)
+        if pid not in self._pollers:
+            self._pollers[pid] = asyncio.create_task(self._approval_loop(pid))
+        return app
+
+    async def _approval_loop(self, pid: str, every_s: float = 20) -> None:
+        """Poll pending approvals on whichever version is live (webhook safety net)."""
+        while True:
+            await asyncio.sleep(every_s)
+            try:
+                v = self.router.live_version(pid)
+                app = self.router._slots.get(pid, {}).get(v) if v else None
+                app = getattr(app, "app", None)
+                if app is not None and hasattr(app, "poll_approvals"):
+                    n = await app.poll_approvals()
+                    if n:
+                        log.info("approval poll settled %d for %s", n, pid)
+            except Exception as e:  # noqa: BLE001
+                log.warning("approval poll for %s: %s", pid, e)
 
     def _remember(self, pid: str, version: str, policy: int, base_order: str, world_order: str) -> None:
         self.store._x("INSERT OR REPLACE INTO effects VALUES (?,?,?,?,?)",
