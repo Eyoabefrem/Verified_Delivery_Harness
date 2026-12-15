@@ -34,10 +34,19 @@ DISPUTE_RE = re.compile(
 WRONG = ("wrong item", "wrong product", "not what i ordered", "sent me the wrong",
          "received the wrong", "got the wrong", "different item", "wrong colour", "wrong color",
          "wrong size was sent", "sent the wrong")
-DAMAGE = ("cracked", "broken", "damaged", "smashed", "dented", "torn", "shattered", "crushed")
-ARRIVAL = ("arrived", "came ", "on arrival", "in the box", "delivered", "when i opened", "out of the box")
+DAMAGE = ("cracked", "broken", "damaged", "smashed", "dented", "torn", "shattered", "crushed",
+          "bent", "scratched", "punctured", "ripped", "snapped")
+ARRIVAL = ("arrived", "came ", "on arrival", "in the box", "delivered", "when i opened", "out of the box",
+           "in transit", "in shipping", "during shipping", "when it got here", "package")
 DEFECT = ("defect", "stopped working", "broke", "faulty", "doesn't work", "does not work",
-          "won't work", "leak", "fell apart", "seam", "zipper", "malfunction", "not working")
+          "won't work", "wont work", "leak", "fell apart", "came apart", "coming apart", "seam",
+          "zipper", "zip ", "malfunction", "not working", "fails", "failed", "failure",
+          "won't turn on", "won't light", "won't ignite", "won't inflate", "won't hold", "doesn't hold",
+          "not holding", "loses air", "losing air", "deflat", "delaminat", "peeling", "frayed",
+          "fraying", "unravel", "came undone", "coming undone", "split", "tear ", "tore", "ripped",
+          "snapped", "buckle", "strap broke", "rusted", "rusty", "corrod", "dead on arrival", "doa",
+          "manufacturing", "poor quality", "poorly made", "workmanship", "flaw", "glitch", "short circuit",
+          "too dim", "dimmed", "flicker", "won't charge", "doesn't charge", "battery died", "cracked")
 UNUSED = ("unused", "unworn", "never used", "never worn", "not used", "not worn", "tags on",
           "tags still", "tags attached", "brand new", "unopened", "original packaging",
           "still in the box", "never opened", "haven't used", "have not used", "didn't use")
@@ -57,7 +66,8 @@ ORDER_RE = re.compile(r"\b([A-Z]{1,5}-?\d{3,}[A-Z0-9-]*)\b")
 
 
 def _has(text: str, words) -> bool:
-    return any(w in text for w in words)
+    """Phrase match anchored at a word start ("tore" must not match "store")."""
+    return any(re.search(r"(?<![a-z])" + re.escape(w), text) for w in words)
 
 
 def order_refs(text: str) -> list[str]:
@@ -73,12 +83,19 @@ def _words(s: str) -> set[str]:
     return {w for w in re.findall(r"[a-z]{3,}", (s or "").lower())}
 
 
+DEFECT_RE = re.compile(
+    r"\b((stopped|quit|ceased|keeps|kept) (?!using|wearing|needing|wanting)\w+ing|"
+    r"(is|are|very|too|really|gone|went|got|getting|so) dim\b|"
+    r"(doesn't|does not|won't|will not|can't|cannot|wouldn't) (stay|keep|close|zip|lock|latch|seal|light|"
+    r"ignite|heat|turn on|switch on|power on|charge|inflate|pump|hold|stay lit|stay inflated))", re.I)
+
+
 def _reason(t: str) -> str:
     if _has(t, WRONG):
         return "wrong_item"
     if _has(t, DAMAGE) and _has(t, ARRIVAL):
         return "damaged_on_arrival"
-    if _has(t, DEFECT) or _has(t, DAMAGE):
+    if _has(t, DEFECT) or _has(t, DAMAGE) or DEFECT_RE.search(t):
         return "defective"
     return "changed_mind"
 
@@ -117,9 +134,9 @@ def extract(text: str, order_lines: list[dict]) -> Intent:
     items = []
     for l in chosen:
         parts = l.get("kit_parts") or []
-        part_ids = _returned_parts(t, parts)
+        part_ids = _returned_parts(t, parts, l.get("name", ""))
         # A part that is kept is not "missing" from a part return (R12, not R7).
-        line_missing = missing and not (part_ids and not _missing_beyond_kept(t, parts, part_ids))
+        line_missing = missing and not (part_ids and not _missing_beyond_kept(t, parts, part_ids, l.get("name", "")))
         items.append(ReturnItem(line_id=l["line_id"], part_ids=part_ids, unused=unused,
                                 reason=reason, missing_parts=line_missing))
 
@@ -127,8 +144,20 @@ def extract(text: str, order_lines: list[dict]) -> Intent:
                   legal_threat=legal, payment_dispute=dispute, replacement_declined=declined)
 
 
-def _part_words(p: dict) -> set[str]:
-    return _words(p.get("name") or p.get("part_id", "")) - {"kit", "set", "the", "and", "with"}
+STOP = {"kit", "set", "the", "and", "with", "for", "part", "piece", "one", "two"}
+
+
+def _part_words(p: dict, parts: list[dict] | None = None, line_name: str = "") -> set[str]:
+    """Words that identify THIS part: drop words shared with sibling parts or
+    the kit's own name ("tent" in "tent body" / "tent poles" names neither)."""
+    own = _words(p.get("name") or "") | _words(str(p.get("part_id", "")).replace("-", " ").replace("_", " "))
+    own -= STOP
+    shared = _words(line_name)
+    for q in parts or []:
+        if q is not p:
+            shared |= _words(q.get("name") or "") | _words(str(q.get("part_id", "")))
+    distinct = own - shared
+    return distinct or own
 
 
 def _mentions(t: str, words: set[str]) -> list[re.Match]:
@@ -140,13 +169,13 @@ def _kept(t: str, m: re.Match) -> bool:
     return bool(re.search(KEEP_RE + r"\b[\w\s',-]{0,25}$", before))
 
 
-def _returned_parts(t: str, parts: list[dict]) -> tuple[str, ...]:
+def _returned_parts(t: str, parts: list[dict], line_name: str = "") -> tuple[str, ...]:
     """Kit parts being returned. Empty tuple = the whole line."""
     if not parts:
         return ()
     returned, kept = [], []
     for p in parts:
-        ms = _mentions(t, _part_words(p))
+        ms = _mentions(t, _part_words(p, parts, line_name))
         if not ms:
             continue
         if all(_kept(t, m) for m in ms):
@@ -156,7 +185,7 @@ def _returned_parts(t: str, parts: list[dict]) -> tuple[str, ...]:
     # "the pan only" / "only the pan": that part alone.
     only = [p["part_id"] for p in parts
             if any(re.search(rf"\bonly (the |my |a )?{re.escape(w)}s?\b|\b{re.escape(w)}s? only\b", t)
-                   for w in _part_words(p))]
+                   for w in _part_words(p, parts, line_name))]
     if only and len(only) < len(parts):
         return tuple(only)
     if returned and len(returned) < len(parts):
@@ -166,9 +195,9 @@ def _returned_parts(t: str, parts: list[dict]) -> tuple[str, ...]:
     return ()
 
 
-def _missing_beyond_kept(t: str, parts: list[dict], part_ids: tuple[str, ...]) -> bool:
+def _missing_beyond_kept(t: str, parts: list[dict], part_ids: tuple[str, ...], line_name: str = "") -> bool:
     """Is something missing other than the kit parts the customer is keeping?"""
-    kept_words = set().union(*(_part_words(p) for p in parts if p["part_id"] not in part_ids)) \
+    kept_words = set().union(*(_part_words(p, parts, line_name) for p in parts if p["part_id"] not in part_ids)) \
         if parts else set()
     for phrase in MISSING:
         for m in re.finditer(re.escape(phrase), t):
