@@ -43,7 +43,16 @@ class ServiceUnavailable(Exception):
     """A 503 or similar transient failure."""
 
 
-def _transient(e: Exception) -> bool:
+def _transient(e: BaseException) -> bool:
+    # MCP client errors (connection-level 503s) arrive wrapped in an ExceptionGroup.
+    if isinstance(e, BaseExceptionGroup):
+        return any(_transient(x) for x in e.exceptions)
+    resp = getattr(e, "response", None)
+    if resp is not None and getattr(resp, "status_code", 0) >= 500:
+        return True
+    if type(e).__name__ in ("ConnectError", "ReadTimeout", "ConnectTimeout", "RemoteProtocolError",
+                            "ReadError", "WriteError", "PoolTimeout", "ClosedResourceError"):
+        return True
     s = str(e).lower()
     return isinstance(e, (ServiceUnavailable, TimeoutError, ConnectionError)) or \
         any(w in s for w in ("503", "502", "504", "unavailable", "timeout", "timed out", "brownout",
