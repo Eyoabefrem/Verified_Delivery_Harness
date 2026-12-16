@@ -81,3 +81,17 @@ async def test_channel_answers_deferred_before_the_callers_deadline(tmp_path):
     assert asyncio.get_running_loop().time() - t0 < 5
     await asyncio.sleep(1.5)                               # the work still finishes ...
     assert (await ch.deliver(d))["summary"] == "done"      # ... and a retry gets it
+
+
+async def test_long_outage_is_retried_not_dropped():
+    """Run 3, TK-122: a 503 longer than a few quick retries."""
+    from harness.world import WorldToolError
+    n = {"fails": 9}
+
+    async def call(tool, args):
+        if n["fails"]:
+            n["fails"] -= 1
+            raise WorldToolError(tool, "service_unavailable", {"status": 503})
+        return {"ok": True}
+    s = Services(call, base_delay=0)
+    assert await s.call("helpdesk_get_ticket", ticket_id="TK-122") == {"ok": True}

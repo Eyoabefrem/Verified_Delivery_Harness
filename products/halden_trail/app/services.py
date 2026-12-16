@@ -11,6 +11,7 @@ money is converted to integer US cents when `cents=True`.
 from __future__ import annotations
 
 import asyncio
+import time
 import logging
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any, Awaitable, Callable
@@ -65,11 +66,17 @@ def to_cents(x) -> int:
 
 class Services:
     def __init__(self, call_fn: Callable[[str, dict], Awaitable[Any]],
-                 retries: int = 5, base_delay: float = 0.3,
+                 retries: int = 20, base_delay: float = 0.3, max_delay: float = 8.0,
+                 retry_window_s: float = 150.0,
                  schemas: dict[str, dict] | None = None, cents: bool = False):
         self._call = call_fn
         self.retries = retries
         self.base_delay = base_delay
+        # An outage can outlast a few quick retries (run 3: TK-122 gave up after
+        # ~4.5 s of a help-desk 503). Keep trying for up to retry_window_s; the
+        # channel answers "deferred" in time meanwhile.
+        self.max_delay = max_delay
+        self.retry_window_s = retry_window_s
         self.schemas = schemas or {}
         self.cents = cents
 
@@ -99,11 +106,14 @@ class Services:
         if tool in MUTATING and not args.get("idempotency_key"):
             raise ValueError(f"{tool} needs an idempotency_key")
         sent = self.adapt(tool, args)
+        start = time.monotonic()
         for attempt in range(self.retries):
             try:
                 return await self._call(tool, sent)
             except Exception as e:
-                if not _transient(e) or attempt == self.retries - 1:
+                out_of_time = time.monotonic() - start > self.retry_window_s
+                if not _transient(e) or attempt == self.retries - 1 or out_of_time:
                     log.warning("%s failed: %s", tool, e)
                     raise
-                await asyncio.sleep(self.base_delay * 2 ** attempt)
+                log.info("%s transient error (%s); retry %d", tool, str(e)[:80], attempt + 1)
+                await asyncio.sleep(min(self.max_delay, self.base_delay * 2 ** attempt))

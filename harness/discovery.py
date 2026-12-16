@@ -64,7 +64,9 @@ HALDEN_TOPICS: dict[str, list[str]] = {
     "sam": ["Which systems will the software use, and is it test mode only?",
             "Do money calls need idempotency keys?",
             "Which team chat channel do approvals go to?",
-            "How do approval decisions reach the app, and can they arrive twice?",
+            "How do approvals reach the app once someone decides?",
+            "Can the same approval decision arrive twice, and what should the app do with a duplicate?",
+            "What retries should the app expect from your systems, and how do webhooks behave?",
             "What should the app do when a service call fails or times out?"],
 }
 GENERIC_PROBES = [
@@ -81,7 +83,7 @@ def _topics(answer: str) -> list[str]:
     """'Ask me about approvals, limits, fees or repeat refunds' -> [approvals, ...]."""
     out = []
     for m in TOPIC_RE.finditer(answer or ""):
-        chunk = re.split(r" and i'll| and i will|, and i'll", m.group(1), flags=re.I)[0]
+        chunk = re.split(r",? and i(?:'|\u2019)ll| and i will", m.group(1), flags=re.I)[0]
         for t in re.split(r",| or | and ", chunk):
             t = t.strip(" .;:'\"").lower()
             t = re.sub(r"^(our|the|your|any|each|how|what)\s+", "", t)
@@ -140,7 +142,7 @@ async def discover(world: World, order: dict, view, halden: bool, out_dir: Path)
         for n in range(1, max(nums) + 1):
             if n in nums:
                 continue
-            for pid in ids:          # whoever knows it answers it; stop when heard
+            for pid in ids[:2]:      # whoever knows it answers it; stop when heard
                 a = await ask(pid, f"What does rule {pre}{n} say?", f"rule:{pre}{n}")
                 if re.search(rf"\b{pre}{n}\b", a):
                     nums.add(n)
