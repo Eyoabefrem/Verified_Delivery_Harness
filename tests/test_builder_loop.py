@@ -29,7 +29,8 @@ MOLD = {
     "delivery_kinds": [{"kind": "pause.requested", "what": "a customer asks to pause",
                         "payload_fields": ["subscription_id"], "expected_status": "handled"}],
     "rules": [{"id": "R1", "text": "3+ months paid: pause 1 month", "source": "ana: 'three months'"},
-              {"id": "R2", "text": "under 3 months: hand to a person", "source": "default"}],
+              {"id": "R2", "text": "under 3 months: hand to a person with desk_hand_off, deferred",
+               "source": "default"}],
     "config": {"min_months": 3},
     "services": [{"tool": "subs_get", "reads_or_changes": "reads", "use": "look up"}],
     "decisions": [{"id": "D1", "question": "pause length?", "decision": "1 month", "source": "default",
@@ -211,6 +212,32 @@ async def test_blip_is_absorbed_and_outage_reaches_the_app():
     with pytest.raises(Exception, match="503"):
         await Ctx(d, outage.call, StateStore(), {}, **opts).read("subs_get", subscription_id="S1")
     assert len(outage.calls) == CHECK_ATTEMPTS
+
+
+def test_getattr_only_with_a_plain_literal_name():
+    ok = "async def handle(ctx, d):\n    k = getattr(d, 'kind', None)\n    return {}\n"
+    assert check_source(ok) == []
+    for bad in ("getattr(d, name)", "getattr(d, '__class__')", "getattr(d, '_x')"):
+        src = f"async def handle(ctx, d):\n    k = {bad}\n    return {{}}\n"
+        assert any("getattr" in p for p in check_source(src)), bad
+
+
+async def test_mold_with_gaps_is_sent_back_once(dirs):
+    gappy = dict(MOLD, delivery_kinds=MOLD["delivery_kinds"] + [{"kind": "pause.failed"}],
+                 hand_to_person=["lookup error -> deferred"])
+
+    class Gappy(Script):
+        def __call__(self, stage, system, user):
+            if stage == "analyse" and "YOUR PREVIOUS MOLD" not in user:
+                self.prompts.append((stage, user))
+                return "```json\n" + json.dumps(gappy) + "\n```"
+            return super().__call__(stage, system, user)
+    script = Gappy([GOOD])
+    loop = StageLoop("pause-desk-8", "run-8", "order-8", Router(fake=script))
+    mold = await loop.analyse(1, "1.0.0", "pause desk", [], TOOLS)
+    asks = [u for s, u in script.prompts if s == "analyse"]
+    assert len(asks) == 2 and "pause.failed" in asks[1] and "names no tool" in asks[1]
+    assert mold == dict(MOLD, mold_version="1.0.0")
 
 
 def test_cut_off_reply_keeps_the_cases_that_closed():

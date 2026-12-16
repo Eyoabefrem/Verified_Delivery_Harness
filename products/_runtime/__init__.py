@@ -60,6 +60,14 @@ def is_read_tool(tool: str) -> bool:
     return any(p in READ_VERBS for p in parts[1:] or parts)
 
 
+def _plain_getattr(node: ast.Call) -> bool:
+    """getattr(x, "name"[, default]) with a literal, non-underscore name is as safe as x.name,
+    which the dunder check already covers; a computed name could reach anything, so not that."""
+    return (node.func.id == "getattr" and len(node.args) in (2, 3)  # type: ignore[attr-defined]
+            and isinstance(node.args[1], ast.Constant) and isinstance(node.args[1].value, str)
+            and not node.args[1].value.startswith("_"))
+
+
 def check_source(src: str) -> list[str]:
     """Static checks on a generated module. Returns problems; empty = acceptable."""
     try:
@@ -77,7 +85,10 @@ def check_source(src: str) -> list[str]:
             if (node.module or "").split(".")[0] not in ALLOWED_IMPORTS or node.level:
                 problems.append(f"import from {node.module} is not allowed (line {node.lineno})")
         elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id in FORBIDDEN_CALLS:
-            problems.append(f"call to {node.func.id}() is not allowed (line {node.lineno})")
+            if not _plain_getattr(node):
+                problems.append(f"call to {node.func.id}() is not allowed (line {node.lineno})"
+                                + (": write the name as a literal, e.g. getattr(x, \"kind\", None)"
+                                   if node.func.id == "getattr" else ""))
         elif isinstance(node, ast.Attribute) and node.attr.startswith("__"):
             problems.append(f"dunder attribute {node.attr} is not allowed (line {node.lineno})")
         elif isinstance(node, ast.AsyncFunctionDef) and node.name == "handle" and node in tree.body:

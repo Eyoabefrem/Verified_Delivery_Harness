@@ -19,6 +19,9 @@ Write ONE Python module. It must define:
     CONFIG = {...}                      # every number/limit/channel the rules use, from the mold
     async def handle(ctx, delivery):    # returns {"status": "handled"|"deferred"|"rejected", "summary": str}
 
+`delivery` is a plain dict ({"kind", "request_id", "virtual_now", "payload"}); you never need it: read
+everything through ctx.kind, ctx.payload, ctx.request_id and ctx.now.
+
 The module reaches the client's systems only through ctx:
     ctx.kind                 delivery kind, e.g. "ticket.created"
     ctx.request_id           the delivery's request id (NOT inside the payload; it changes when an item
@@ -42,8 +45,10 @@ Rules for the code:
 - Do not write retry loops: ctx.read/ctx.act already retry transient errors for up to two minutes. An
   exception that reaches your code is final: hand the item to a person (with its own key) and return
   "deferred".
-- No getattr/hasattr on objects: results are plain dicts/lists, use isinstance() and .get(); for an
+- Everything you handle is a plain dict or list: use isinstance() and .get(), never getattr(); for an
   exception use str(e).
+- Each rule's status is the one the mold gives it. Hand to a person ONLY with the tool and in the
+  situations the mold's `hand_to_person` names; a situation not listed there makes no hand-off call.
 - Allowed imports only: datetime, decimal, re, math, json, typing, dataclasses, enum, collections,
   itertools, functools, zoneinfo, asyncio, string. No open/eval/exec/getattr, no dunder attributes.
 - Decisions (dates, amounts, limits, who gets what) are plain deterministic code. Use Decimal for money
@@ -120,7 +125,12 @@ def analyse_user(request_text: str, qa: list[dict], tools: dict[str, dict], prio
                  "A request re-sent under a new request id (same business ids) is answered from the app's "
                  "memory: the same outcome as the first time and no new change. Never write a rule that "
                  "treats such a re-send as a new situation (for example a hand-off because the first "
-                 "delivery already made the change).")
+                 "delivery already made the change).\n"
+                 "Every rule ends in a delivery status (handled, deferred or rejected) and says it. Every "
+                 "`hand_to_person` entry is written `condition -> tool(args that matter) -> status`, naming "
+                 "one of the tools; if no tool hands work to a person, say `no tool -> deferred`. "
+                 "`delivery_kinds` are the kinds of incoming events only (from the request and the tools); "
+                 "an outcome such as deferred or failed is a status, never a kind.")
     parts.append("Write the mold in exactly this shape:\n" + MOLD_SHAPE)
     return "\n\n".join(parts)
 
@@ -235,6 +245,38 @@ def extract_json(text: str):
         if start >= 0 and end > start:
             return json.loads(body[start:end + 1])
         raise
+
+
+_STATUS_WORDS = ("handled", "deferred", "rejected")
+_OUTCOME_WORDS = ("deferred", "failed", "rejected", "handled", "error")
+
+
+def mold_problems(mold: dict, tools: dict[str, dict]) -> list[str]:
+    """Cheap checks that a mold says enough for two readers (builder, examiner) to agree.
+    Each problem is phrased so the analyst can fix it."""
+    from products._runtime import is_read_tool
+    reads = {str(s.get("tool")) for s in mold.get("services") or []
+             if isinstance(s, dict) and str(s.get("reads_or_changes", "")).startswith("read")}
+    named = set(tools) | {str(s.get("tool")) for s in mold.get("services") or [] if isinstance(s, dict)}
+    known = {t for t in named if t not in reads and not is_read_tool(t)}   # only a change can hand off
+    out: list[str] = []
+    for k in mold.get("delivery_kinds") or []:
+        name = str(k.get("kind", "") if isinstance(k, dict) else k)
+        if any(w in name.lower() for w in _OUTCOME_WORDS):
+            out.append(f"delivery kind '{name}' is an outcome, not an incoming event: make it a status")
+    for h in mold.get("hand_to_person") or []:
+        text = json.dumps(h) if not isinstance(h, str) else h
+        if not any(t in text for t in known) and "no tool" not in text.lower():
+            out.append(f"hand_to_person '{text[:80]}' names no tool")
+        if not any(s in text.lower() for s in _STATUS_WORDS):
+            out.append(f"hand_to_person '{text[:80]}' names no status")
+    for r in mold.get("rules") or []:
+        text = str(r.get("text", "")) if isinstance(r, dict) else str(r)
+        low = text.lower()
+        if ("hand" in low or "person" in low) and not any(t in text for t in known) and "no tool" not in low:
+            out.append(f"rule {r.get('id') if isinstance(r, dict) else '?'} hands work to a person "
+                       "without naming the tool")
+    return out
 
 
 def salvage_objects(text: str) -> list[dict]:

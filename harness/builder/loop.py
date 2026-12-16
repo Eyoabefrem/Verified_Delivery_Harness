@@ -112,6 +112,24 @@ class StageLoop:
         if not isinstance(mold, dict) or not mold.get("rules"):
             self._ledger("analyse", route, t0, "fail", reply, note="mold without rules")
             raise ValueError("analyse produced no rules")
+        # Gaps the builder and the examiner would each fill their own way: send them back once.
+        problems = prompts.mold_problems(mold, tools)
+        if problems:
+            log.info("%s mold v%s has gaps, asking again: %s", self.pid, version, "; ".join(problems))
+            fix = ("\n\nYOUR PREVIOUS MOLD:\n" + json.dumps(mold, indent=1, ensure_ascii=False)
+                   + "\n\nIt leaves these gaps; fix them and reply with the whole corrected mold:\n- "
+                   + "\n- ".join(problems))
+            reply2, route = await self._ask("analyse", prompts.analyse_system(),
+                                            prompts.analyse_user(request_text, qa, tools, prior_mold,
+                                                                 change_text) + fix)
+            try:
+                mold2 = prompts.extract_json(reply2.text)
+            except ValueError:
+                mold2 = None
+            if isinstance(mold2, dict) and mold2.get("rules") and \
+                    len(prompts.mold_problems(mold2, tools)) < len(problems):
+                mold, reply = mold2, reply2
+            problems = prompts.mold_problems(mold, tools)
         mold["mold_version"] = version
         defaults = [d.get("id") for d in mold.get("decisions", []) if d.get("source") == "default"]
         self.repo.write(f"mold/mold.v{version}.yaml", yaml.safe_dump(mold, sort_keys=False, allow_unicode=True))
@@ -119,7 +137,8 @@ class StageLoop:
             self.repo.write(f"conversations/discovery.{self.order_id}.json", json.dumps(qa, indent=1))
         sha = self.repo.commit(f"#{issue} analyse: mold v{version}, {len(mold['rules'])} rules, "
                                f"{len(defaults)} defaults marked", self.run_id, self.order_id)
-        self._ledger("analyse", route, t0, "ok", reply, sha, f"{len(mold['rules'])} rules; defaults {defaults}")
+        self._ledger("analyse", route, t0, "ok", reply, sha, f"{len(mold['rules'])} rules; defaults {defaults}"
+                     + (f"; gaps left: {'; '.join(problems)}" if problems else ""))
         return mold
 
     async def plan(self, issue: int, version: str, mold: dict, tools: dict) -> dict:
