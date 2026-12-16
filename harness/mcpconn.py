@@ -19,7 +19,7 @@ log = logging.getLogger("vdh.mcpconn")
 
 
 class SharedSession:
-    def __init__(self, url: str, headers: dict[str, str], call_timeout_s: float = 30):
+    def __init__(self, url: str, headers: dict[str, str], call_timeout_s: float = 90):
         self.url, self.headers, self.call_timeout_s = url, headers, call_timeout_s
         self._session: ClientSession | None = None
         self._holder: asyncio.Task | None = None
