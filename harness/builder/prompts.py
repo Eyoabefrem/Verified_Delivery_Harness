@@ -175,7 +175,8 @@ def examine_user(mold: dict, tools: dict[str, dict], n: int = 16) -> str:
             "responses use exactly the fields in the mold's `data` (the app is built from the same mold). "
             "A call matches when every arg you list equals the call's arg (numbers "
             "within 0.005), so list only the args the rules decide (amounts, ids, status). Use the tools' "
-            "own argument names and units. Give every read tool a fixture response the app needs. "
+            "own argument names and units. Never list idempotency_key or request_id in args: the runtime "
+            "makes those, and exactly-once is checked with `times`. Give every read tool a fixture response the app needs. "
             "`times` counts distinct changes (a repeat with the same idempotency key is one). "
             "Shape:\n" + CASE_SHAPE)
 

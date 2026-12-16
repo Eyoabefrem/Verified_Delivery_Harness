@@ -188,6 +188,17 @@ async def test_case_runner_catches_a_wrong_app(dirs, tmp_path):
     assert not r["passed"] and "no_calls.subs_pause" in r["failed"] and "statuses" in r["failed"]
 
 
+async def test_expected_calls_ignore_keys_the_runtime_makes(dirs, tmp_path):
+    """An examiner that writes idempotency_key into expected args must not fail every app."""
+    p = tmp_path / "good.py"
+    p.write_text(GOOD, encoding="utf-8")
+    case = json.loads(json.dumps(CASES[0]))
+    for c in case["expect"].get("calls") or []:
+        c.setdefault("args", {})["idempotency_key"] = "abc123"
+    r = await run_case(case, p)
+    assert r["passed"], r["failed"]
+
+
 def test_routing_gives_the_examiner_another_model(monkeypatch):
     monkeypatch.setenv("VDH_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")

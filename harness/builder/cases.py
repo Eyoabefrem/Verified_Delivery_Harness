@@ -45,8 +45,15 @@ class Transient(Exception):
         return "503 service_unavailable"
 
 
+# Args the runtime fills in, not the app: no check can know their value in advance,
+# and the world strips the key before recording a change, so they are never compared.
+CARRIED_ARGS = {"idempotency_key", "request_id"}
+
+
 def _matches(want: dict | None, got: dict) -> bool:
     for k, v in (want or {}).items():
+        if k in CARRIED_ARGS:
+            continue
         g = got.get(k)
         if isinstance(v, (int, float)) and isinstance(g, (int, float)):
             if abs(float(v) - float(g)) > 0.005:
