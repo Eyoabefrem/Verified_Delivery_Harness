@@ -336,4 +336,7 @@ def extract_code(text: str) -> str:
     blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
     if blocks:
         return max(blocks, key=len).strip() + "\n"
+    m = re.search(r"```(?:python|py)?\s*\n(.*)", text, re.S)     # opened, never closed: a cut-off reply
+    if m:
+        return m.group(1).strip() + "\n"
     return text.strip() + "\n"

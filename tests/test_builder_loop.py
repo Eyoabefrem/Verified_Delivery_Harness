@@ -299,6 +299,42 @@ async def test_outage_is_waited_out_then_falls_back(monkeypatch):
     assert r.text == "ok" and r.model == "backup-model" and seen == ["main-model", "backup-model"]
 
 
+async def test_best_attempt_is_kept_and_cut_off_code_is_not_evaluated(dirs):
+    import harness.builder.models as models_mod
+    broken = "async def handle(ctx, d:\n"          # a later attempt that does worse than the first
+
+    class CutThenWorse(Script):
+        n = 0
+
+        def __call__(self, stage, system, user):
+            if stage == "implement":
+                self.n += 1
+                self.prompts.append((stage, user))
+                if self.n == 2:
+                    return "CUT```python\n" + GOOD[:120]    # no closing fence: cut off
+                return "```python\n" + (BAD if self.n == 1 else broken) + "```"
+            return super().__call__(stage, system, user)
+    script = CutThenWorse([])
+    orig = models_mod.ModelClient._fake
+
+    def fake(self, system, user, stage):
+        r = orig(self, system, user, stage)
+        r.cut_off = r.text.startswith("CUT")
+        return r
+    models_mod.ModelClient._fake = fake
+    try:
+        loop = StageLoop("pause-desk-5", "run-5", "order-5", Router(fake=script), max_attempts=3)
+        res = await loop.build("1.0.0", "pause desk", [], TOOLS)
+    finally:
+        models_mod.ModelClient._fake = orig
+    implement_prompts = [u for s, u in script.prompts if s == "implement"]
+    assert "cut off at the length limit" in implement_prompts[2]
+    assert not res.passed and res.attempts == 1 and "holdout gate" in res.gate_note
+    assert res.app_path.read_text(encoding="utf-8").strip() == BAD.strip()   # the best attempt is back
+    from harness.builder.prompts import extract_code
+    assert extract_code("text\n```python\nx = 1\n") == "x = 1\n"
+
+
 def test_cut_off_reply_keeps_the_cases_that_closed():
     from harness.builder.prompts import salvage_objects
     whole = "```json\n" + json.dumps(CASES)

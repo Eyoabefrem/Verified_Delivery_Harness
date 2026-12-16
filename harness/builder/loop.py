@@ -17,6 +17,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -49,6 +50,16 @@ class BuildResult:
     issue: int = 0
     attempts: int = 0
     cost_usd: float = 0.0
+
+
+CUT_OFF = ("Your previous reply was cut off at the length limit before the module ended. Write a "
+           "shorter module: no comments or docstrings, one helper for hand-offs, no repeated branches.")
+
+
+def gate_score(note: str) -> float:
+    """How far an attempt got: holdout pass rate; -1 if it never reached the holdouts."""
+    m = re.search(r"holdout gate (\d+)/(\d+)", note or "")
+    return int(m.group(1)) / max(1, int(m.group(2))) if m else -1.0
 
 
 LEGEND = """What the names mean:
@@ -258,6 +269,7 @@ class StageLoop:
     async def implement(self, issue: int, version: str, mold: dict, plan: dict, tools: dict,
                         holdouts: Path | None) -> BuildResult:
         feedback, code, best = "", "", None
+        best_score, best_code = -2.0, ""  # the attempt the build stands on is the best one, not the last
         lean = False                      # sticky once a provider's window proved too small
         rel = f"versions/{version}/app.py"
         for attempt in range(1, self.max_attempts + 1):
@@ -286,16 +298,38 @@ class StageLoop:
                 log.warning("%s v%s attempt %d: model failed (%s); keeping attempt %d's verdict",
                             self.pid, version, attempt, e, attempt - 1)
                 break
+            if reply.cut_off:
+                # Stopped at the length limit: the module is incomplete, so it is not evaluated.
+                self._ledger("implement", route, t0, "fail", reply,
+                             note=f"attempt {attempt}: reply cut off at the length limit")
+                log.info("%s v%s attempt %d: reply cut off; asking for a shorter module", self.pid, version, attempt)
+                rest = feedback.replace(CUT_OFF, "").strip()      # keep the last real verdict, once
+                feedback = CUT_OFF + ("\n\n" + rest if rest else "")
+                continue
             code = prompts.extract_code(reply.text)
             path = self.repo.write(rel, code)
             sha = self.repo.commit(f"#{issue} implement: app v{version} attempt {attempt}", self.run_id, self.order_id)
             self._ledger("implement", route, t0, "ok", reply, sha, f"attempt {attempt}, {len(code)} chars")
             self.on_stage("evaluate", f"attempt {attempt}")
             ok, note, feedback = await self.evaluate(version, path, mold, holdouts)
-            best = BuildResult(version, ok, path, sha, note, mold, issue, attempt, self.spent)
+            res = BuildResult(version, ok, path, sha, note, mold, issue, attempt, self.spent)
             if ok:
-                return best
+                return res
             log.info("%s v%s attempt %d not releasable: %s", self.pid, version, attempt, note)
+            score = gate_score(note)
+            if score > best_score:
+                best, best_score, best_code = res, score, code
+        if best is not None and best_code and best_code != code:
+            # The last attempt did worse: put the best one back, so the repo, the verdict and any
+            # regression view all describe the same code.
+            path = self.repo.write(rel, best_code)
+            best.app_path = path
+            best.commit = self.repo.commit(f"#{issue} keep attempt {best.attempts}: app v{version} "
+                                           f"({best.gate_note})", self.run_id, self.order_id)
+        if best is None:
+            return BuildResult(version, False, None, self.repo.head(),
+                               "no complete module: every reply was cut off at the length limit",
+                               mold, issue, self.max_attempts, self.spent)
         return best
 
     # ---- whole build ----------------------------------------------------

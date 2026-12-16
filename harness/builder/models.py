@@ -110,6 +110,7 @@ class ModelReply:
     cost_usd: float = 0.0
     priced: bool = True
     seconds: float = 0.0
+    cut_off: bool = False             # the reply stopped at its length limit
 
 
 @dataclass
@@ -356,7 +357,8 @@ class ModelClient:
         cost, priced = cost_of(self.cfg.model, tin, tout)
         if msg.stop_reason == "max_tokens":
             log.warning("%s hit max_tokens; output may be cut", self.cfg.model)
-        return ModelReply(text, "anthropic", msg.model or self.cfg.model, tin, tout, cost, priced)
+        return ModelReply(text, "anthropic", msg.model or self.cfg.model, tin, tout, cost, priced,
+                          cut_off=msg.stop_reason == "max_tokens")
 
     async def _openai(self, system: str, user: str, max_tokens: int) -> ModelReply:
         base = (self.cfg.base_url or "https://api.openai.com/v1").rstrip("/")
@@ -387,4 +389,8 @@ class ModelClient:
         cost, priced = cost_of(self.cfg.model, tin, tout)
         if "cost" in u:                       # gateways that report their own cost win
             cost, priced = float(u["cost"]), True
-        return ModelReply(text, "openai", data.get("model") or self.cfg.model, tin, tout, cost, priced)
+        cut = (data["choices"][0].get("finish_reason") or "") in ("length", "max_tokens")
+        if cut:
+            log.warning("%s reply cut off at its length limit", self.cfg.model)
+        return ModelReply(text, "openai", data.get("model") or self.cfg.model, tin, tout, cost, priced,
+                          cut_off=cut)
