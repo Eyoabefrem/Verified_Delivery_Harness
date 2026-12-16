@@ -21,10 +21,13 @@ import time
 from pathlib import Path
 
 from products._baseline.app import BaselineApp
+from products._runtime import GeneratedApp, StateStore
 from products.halden_trail.app.app import HaldenApp
 from products.halden_trail.app.services import Services
 
 from . import config
+from .builder import Router as BuildRouter, StageLoop
+from .builder.models import RunBudget
 from .discovery import discover
 from .router import Router
 from .store import Store
@@ -55,6 +58,11 @@ def is_halden(order: dict) -> bool:
 def holiday_change(text: str) -> bool:
     t = (text or "").lower()
     return any(w in t for w in ("holiday", "45 days", "november 15", "nov 15", "$150", "10% bonus"))
+
+
+HARNESS_TOOLS = {"view", "ask_person", "mark_build_complete", "report_change_live", "practice_reset"}
+STAGE_STATE = {"analyse": "building", "plan": "building", "implement": "building",
+               "examine": "testing", "evaluate": "testing"}
 
 
 def live_world(o: dict) -> bool:
@@ -146,6 +154,44 @@ class OrderRunner:
             self._pollers[pid] = asyncio.create_task(self._approval_loop(pid))
         return app
 
+    # ------------------------------------------------- generated products --
+    def _builder(self, o: dict) -> BuildRouter:
+        return BuildRouter(o.get("model_gateway"), RunBudget(o.get("run_id") or ""))
+
+    def generated(self, o: dict) -> bool:
+        """Products the stage loop builds: not Halden, and a model is available."""
+        return not is_halden(o) and self._builder(o).available()
+
+    async def _schemas(self, w: dict) -> dict:
+        for tok in (w.get("app_token"), w.get("factory_token")):
+            if not tok:
+                continue
+            try:
+                schemas = await World(w["mcp_url"], tok).list_tools()
+                if schemas:
+                    return {k: v for k, v in schemas.items() if k not in HARNESS_TOOLS}
+            except Exception as e:  # noqa: BLE001
+                log.warning("tools/list failed: %s", e)
+        return {}
+
+    def _gen_app(self, src: dict, pid: str, version: str, app_path: str, schemas: dict):
+        w = src.get("world") or {}
+        app_world = World(w["mcp_url"], w.get("app_token") or w.get("factory_token", ""))
+        return GeneratedApp.from_file(version, Path(app_path), app_world.call, StateStore(self.store, pid), schemas)
+
+    async def _build(self, o: dict, pid: str, version: str, request_text: str, qa: list, schemas: dict,
+                     prior_mold: dict | None = None, change_text: str = ""):
+        okey = o["okey"]
+        loop = StageLoop(pid, o.get("run_id") or "", o["order_id"], self._builder(o), store=self.store,
+                         on_stage=lambda st, note: self._stage(okey, STAGE_STATE.get(st, "building"), f"{st}: {note}"))
+        return await loop.build(version, request_text, qa, schemas, prior_mold, change_text,
+                                title=f"{o.get('client_name') or pid}: {'change' if change_text else 'build'} v{version}")
+
+    def _remember_generated(self, pid: str, version: str, res, base_order: str, world_order: str, schemas: dict) -> None:
+        self.store.set_effect(f"deploy:{pid}", pid, "deploy", {
+            "version": version, "generated": True, "app_path": str(res.app_path), "mold": res.mold,
+            "commit": res.commit, "base_order": base_order, "world_order": world_order, "schemas": schemas})
+
     async def _approval_loop(self, pid: str, every_s: float = 20) -> None:
         """Poll pending approvals on whichever version is live (webhook safety net)."""
         while True:
@@ -176,7 +222,10 @@ class OrderRunner:
         src = self.store.get_order(dep["world_order"]) or base
         if not base:
             return False
-        app = await self._app(base, src, pid, dep["version"], policy=dep["policy"])
+        if dep.get("generated"):
+            app = self._gen_app(src, pid, dep["version"], dep["app_path"], dep.get("schemas") or {})
+        else:
+            app = await self._app(base, src, pid, dep["version"], policy=dep["policy"])
         await self.router.stage(pid, app)
         await self.router.switch(pid, dep["version"])
         n = dep["version"].split(".")
@@ -200,6 +249,10 @@ class OrderRunner:
             qa = await discover(factory, o, view, is_halden(o), DATA / "discovery")
         self._ledger(o, "discover", t0, "ok", f"{len(qa)} questions asked")
 
+        if live and self.generated(o):
+            await self._run_generated(o, factory, qa)
+            return
+
         self._stage(ok_, "building", "mold v1 -> policy v1")
         self._stage(ok_, "testing")
         ok, gate_note = await self._gate(o)
@@ -220,6 +273,52 @@ class OrderRunner:
         self.store.update_order(ok_, state="live", stage="live", note=f"released {version}", release=release)
         self._ledger(o, "deploy", t0, "ok", f"live {version}")
 
+    async def _run_generated(self, o: dict, factory: World, qa: list) -> None:
+        oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
+        t0 = time.time()
+        schemas = await self._schemas(o["world"] or {})
+        version = "1.0.0"
+        res = await self._build(o, pid, version, o.get("request_text") or "", qa, schemas)
+        if not res.passed:
+            self._stage(ok_, "failed", f"release blocked: {res.gate_note}")
+            return
+        self._stage(ok_, "deploying", res.gate_note)
+        app = self._gen_app(o, pid, version, str(res.app_path), schemas)
+        await self.router.stage(pid, app)
+        await self.router.switch(pid, version)
+        self._remember_generated(pid, version, res, ok_, ok_, schemas)
+        release = self._release(o, pid, version, f"generated app; {res.gate_note}; {len(qa)} discovery answers; "
+                                                 f"{res.attempts} implement attempt(s); build cost ${res.cost_usd:.4f}")
+        release["commit_sha"] = res.commit
+        await factory.mark_build_complete(oid, release)
+        self.store.update_order(ok_, state="live", stage="live", note=f"released {version}", release=release)
+        self._ledger(o, "deploy", t0, "ok", f"live {version} (generated)")
+
+    async def _run_generated_change(self, o: dict, base: dict, src: dict, dep: dict, factory: World) -> None:
+        oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
+        t0 = time.time()
+        n = self._minor[pid] = max(self._minor.get(pid, 0), int(dep["version"].split(".")[1])) + 1
+        version = f"1.{n}.0"
+        schemas = dep.get("schemas") or await self._schemas(src.get("world") or {})
+        res = await self._build(o, pid, version, base.get("request_text") or "", [], schemas,
+                                prior_mold=dep.get("mold"), change_text=o.get("request_text") or "")
+        if not res.passed:
+            self._stage(ok_, "failed", f"change blocked: {res.gate_note}")
+            return
+        self._stage(ok_, "deploying", res.gate_note)
+        app = self._gen_app(src, pid, version, str(res.app_path), schemas)
+        await self.router.stage(pid, app)
+        old = await self.router.switch(pid, version)          # health-checked, atomic
+        self._remember_generated(pid, version, res, base["okey"], src["okey"], schemas)
+        if live_world(src):
+            await factory.report_change_live(oid, version, res.commit)
+        release = self._release(base, pid, version, f"change from {old}: generated; {res.gate_note}")
+        release["commit_sha"] = res.commit
+        self.store.update_order(ok_, state="live", stage="live", note=f"change live {version}", release=release)
+        self._ledger(o, "change", t0, "ok", f"{old} -> {version} (generated)")
+        if old:
+            asyncio.create_task(self.router.retire(pid, old))
+
     # -------------------------------------------------------------- change --
     async def _run_change(self, o: dict) -> None:
         oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
@@ -228,6 +327,10 @@ class OrderRunner:
         w = src["world"] or {}
         factory = World(w.get("mcp_url", ""), w.get("factory_token", ""))
         t0 = time.time()
+        dep = self.store.get_effect(f"deploy:{pid}") or {}
+        if dep.get("generated"):
+            await self._run_generated_change(o, base, src, dep, factory)
+            return
 
         self._stage(ok_, "building")
         policy = 2 if is_halden(base) and holiday_change(o.get("request_text", "")) else 1

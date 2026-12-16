@@ -1,0 +1,170 @@
+"""Check cases for generated products, and the fake world they run against.
+
+A case (YAML or JSON) is written from the client's rules, never from code:
+
+    id: C03
+    title: refund above the limit waits for approval
+    rules: [R2, R6]
+    world:
+      responses:                       # tool -> list of {match: {...}, response: ...}
+        orders_get: [{match: {order_id: O-9}, response: {order_id: O-9, total: 412}}]
+      fail: {helpdesk_reply: 2}        # transient 503s before the call succeeds
+      read_tools: [orders_get]         # optional; otherwise guessed from the name
+    deliveries:
+      - {kind: ticket.created, request_id: r1, virtual_now: "2026-12-18T10:00:00Z", payload: {...}}
+    expect:
+      statuses: [deferred]             # one per delivery, in order (optional)
+      calls:                           # each must happen exactly `times` (default: at least once)
+        - {tool: teamchat_request_approval, args: {amount: 412}, times: 1}
+      no_calls:                        # must never happen (args optional)
+        - {tool: payments_refund}
+
+Deliveries go through the real Channel and Router, the path live traffic takes.
+A run returns verdicts. `public(...)` strips them to what a builder may see:
+the case id, pass/fail and the names of what failed, never expected values.
+"""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+from products._runtime import GeneratedApp, StateStore, is_read_tool
+
+from ..channel import Channel
+from ..router import Router
+from ..store import Store
+
+
+class Transient(Exception):
+    """503 from the fake world."""
+
+    def __str__(self) -> str:
+        return "503 service_unavailable"
+
+
+def _matches(want: dict | None, got: dict) -> bool:
+    for k, v in (want or {}).items():
+        g = got.get(k)
+        if isinstance(v, (int, float)) and isinstance(g, (int, float)):
+            if abs(float(v) - float(g)) > 0.005:
+                return False
+        elif isinstance(v, dict) and isinstance(g, dict):
+            if not _matches(v, g):
+                return False
+        elif str(v).lower() != str(g).lower():
+            return False
+    return True
+
+
+class FixtureWorld:
+    def __init__(self, spec: dict | None = None):
+        spec = spec or {}
+        self.responses: dict[str, list[dict]] = spec.get("responses") or {}
+        self.fail: dict[str, int] = dict(spec.get("fail") or {})
+        self.read_tools = set(spec.get("read_tools") or [])
+        self.calls: list[dict] = []          # every call that reached the world
+        self.effects: list[dict] = []        # changes, one per idempotency key
+        self.violations: list[str] = []
+        self._idem: dict[tuple[str, str], Any] = {}
+
+    def _is_read(self, tool: str) -> bool:
+        return tool in self.read_tools or (not self.read_tools and is_read_tool(tool))
+
+    async def call(self, tool: str, args: dict) -> Any:
+        self.calls.append({"tool": tool, "args": dict(args)})
+        args = dict(args)
+        if self.fail.get(tool, 0) > 0:
+            self.fail[tool] -= 1
+            raise Transient()
+        key = args.pop("idempotency_key", None)
+        if not self._is_read(tool):
+            if not key:
+                self.violations.append(f"{tool} without idempotency_key")
+            elif (tool, key) in self._idem:
+                return self._idem[(tool, key)]
+        resp: Any = {"ok": True}
+        for r in self.responses.get(tool, []):
+            if _matches(r.get("match"), args):
+                resp = r.get("response", {"ok": True})
+                break
+        if isinstance(resp, dict) and resp.get("error"):
+            raise RuntimeError(f"{tool}: {resp['error']}")
+        if not self._is_read(tool):
+            self.effects.append({"tool": tool, "args": args})
+            if key:
+                self._idem[(tool, key)] = resp
+        return resp
+
+
+def load_cases(where: Path) -> list[dict]:
+    out = []
+    for p in sorted(Path(where).glob("*")):
+        if p.suffix in (".yaml", ".yml"):
+            out.append(yaml.safe_load(p.read_text(encoding="utf-8")))
+        elif p.suffix == ".json":
+            data = json.loads(p.read_text(encoding="utf-8"))
+            out.extend(data if isinstance(data, list) else [data])
+    return [c for c in out if isinstance(c, dict)]
+
+
+async def run_case(case: dict, app_path: Path, version: str = "candidate") -> dict:
+    world = FixtureWorld(case.get("world"))
+    store = Store(":memory:")
+    router = Router()
+    pid = "check-product"
+    app = GeneratedApp.from_file(version, app_path, world.call, StateStore(store, pid),
+                                 retry_window_s=5, base_delay=0.0, max_delay=0.0)
+    await router.stage(pid, app)
+    failures: list[str] = []
+    errors: list[str] = []
+    statuses: list[str] = []
+    try:
+        await router.switch(pid, version)
+    except Exception as e:  # noqa: BLE001
+        return {"id": case.get("id"), "passed": False, "failed": ["health"], "errors": [str(e)]}
+    channel = Channel(store, router, soft_deadline_s=30)
+    for i, d in enumerate(case.get("deliveries") or []):
+        d = {"product_id": pid, "request_id": d.get("request_id") or f"{case.get('id')}-{i}",
+             "kind": d.get("kind", ""), "virtual_now": d.get("virtual_now", ""), "payload": d.get("payload") or {}}
+        out = await channel.deliver(d)
+        statuses.append(out.get("status", ""))
+        if "kept for a person:" in out.get("summary", "") or "invalid result" in out.get("summary", ""):
+            errors.append(f"delivery {i}: {out.get('summary')}")
+    exp = case.get("expect") or {}
+    want_status = exp.get("statuses")
+    if want_status and [str(s) for s in want_status] != statuses[:len(want_status)]:
+        failures.append("statuses")
+    for c in exp.get("calls") or []:
+        n = sum(1 for e in world.effects + [x for x in world.calls if world._is_read(x["tool"])]
+                if e["tool"] == c["tool"] and _matches(c.get("args"), e["args"]))
+        times = c.get("times")
+        if (times is None and n == 0) or (times is not None and n != int(times)):
+            failures.append(f"calls.{c['tool']}")
+    for c in exp.get("no_calls") or []:
+        if any(e["tool"] == c["tool"] and _matches(c.get("args"), e["args"]) for e in world.effects):
+            failures.append(f"no_calls.{c['tool']}")
+    if world.violations:
+        failures.append("idempotency_key")
+    if errors and "crash" not in failures:
+        failures.append("crash")
+    return {"id": case.get("id"), "title": case.get("title", ""), "passed": not failures,
+            "failed": failures, "errors": errors, "statuses": statuses,
+            "effects": world.effects, "violations": world.violations}
+
+
+async def run_all(cases: list[dict], app_path: Path, version: str = "candidate") -> list[dict]:
+    out = []
+    for c in cases:
+        try:
+            out.append(await run_case(c, app_path, version))
+        except Exception as e:  # noqa: BLE001  a broken case or module fails, never crashes the gate
+            out.append({"id": c.get("id"), "passed": False, "failed": ["load"], "errors": [f"{type(e).__name__}: {e}"]})
+    return out
+
+
+def public(results: list[dict]) -> list[dict]:
+    """What the builder may see about holdout results: no expected values, no effects."""
+    return [{"id": r.get("id"), "passed": r["passed"], "failed": r.get("failed", [])} for r in results]

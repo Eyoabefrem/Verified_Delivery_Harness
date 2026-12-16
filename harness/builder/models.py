@@ -1,0 +1,275 @@
+"""Model access for the builder stages: one interface, several providers.
+
+    provider "anthropic"  Claude through the official SDK (`pip install anthropic`)
+    provider "openai"     any OpenAI-compatible /chat/completions endpoint: the
+                          Sim Hours model gateway, Groq, Gemini's OpenAI endpoint,
+                          OpenAI, a local server
+    provider "fake"       scripted replies, for tests and dry runs (no network)
+
+Where the key comes from, first match wins:
+  1. the order's `model_gateway` (Sim Hours meters that one itself)
+  2. SIMHOURS_MODEL_* variables (the sandbox run sets these)
+  3. VDH_MODEL_PROVIDER / VDH_MODEL_BASE_URL / VDH_MODEL_API_KEY / VDH_MODEL
+
+Every call goes through a RunBudget: a per-run dollar and token cap and a kill
+switch (VDH_KILL=1, or a file data/KILL or data/KILL_<run_id>), checked before
+the call is made.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import httpx
+
+log = logging.getLogger("vdh.models")
+ROOT = Path(__file__).resolve().parents[2]
+
+# USD per million tokens (input, output). Unknown models are recorded as unpriced.
+PRICES: dict[str, tuple[float, float]] = {
+    "claude-opus-5-5": (4.00, 20.00),
+    "claude-sonnet-5-5": (2.00, 10.00),
+    "claude-haiku-5-5": (0.10, 0.50),
+    "gpt-4o-mini": (0.15, 0.60),
+    "gemini-2.5-flash": (0.30, 2.50),
+}
+# Claude models that accept the server-side refusal fallback
+FALLBACK_MODELS = {"claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2", "claude-fable-5-1", "claude-opus-5"}
+
+
+class BudgetExceeded(RuntimeError):
+    pass
+
+
+class Killed(RuntimeError):
+    pass
+
+
+class ModelError(RuntimeError):
+    pass
+
+
+@dataclass
+class ModelReply:
+    text: str
+    provider: str
+    model: str
+    tokens_in: int = 0
+    tokens_out: int = 0
+    cost_usd: float = 0.0
+    priced: bool = True
+    seconds: float = 0.0
+
+
+@dataclass
+class ModelConfig:
+    provider: str                     # anthropic | openai | fake
+    model: str
+    base_url: str = ""
+    api_key: str = field(default="", repr=False)
+    source: str = "env"               # gateway | simhours_env | env | fake
+
+    @property
+    def usable(self) -> bool:
+        return self.provider == "fake" or bool(self.api_key)
+
+
+def cost_of(model: str, tin: int, tout: int) -> tuple[float, bool]:
+    p = PRICES.get(model)
+    if not p:
+        return 0.0, False
+    return round(tin / 1e6 * p[0] + tout / 1e6 * p[1], 6), True
+
+
+def _first(d: dict, *keys: str) -> str:
+    for k in keys:
+        v = d.get(k)
+        if isinstance(v, str) and v:
+            return v
+    return ""
+
+
+def _simhours_env() -> dict[str, str]:
+    """SIMHOURS_MODEL_* by role, tolerant of the exact names."""
+    out: dict[str, str] = {}
+    for k, v in os.environ.items():
+        if not k.startswith("SIMHOURS_MODEL") or not v:
+            continue
+        s = k[len("SIMHOURS_MODEL"):].lstrip("_").upper()
+        if "URL" in s or "BASE" in s or "ENDPOINT" in s:
+            out["base_url"] = v
+        elif "KEY" in s or "TOKEN" in s:
+            out["api_key"] = v
+        elif "PROVIDER" in s or "KIND" in s:
+            out["provider"] = v
+        elif s in ("", "NAME", "ID", "MODEL", "DEFAULT"):
+            out.setdefault("model", v)
+    return out
+
+
+def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
+    """The model service to use for one stage. stage_model overrides the model name."""
+    g = gateway or {}
+    if isinstance(g, dict) and _first(g, "api_key", "key", "token"):
+        models = g.get("models")
+        model = stage_model or _first(g, "model", "default_model") or \
+            (models[0] if isinstance(models, list) and models else "")
+        base = _first(g, "base_url", "url", "endpoint", "openai_base_url")
+        prov = (_first(g, "provider", "kind", "api") or "openai").lower()
+        prov = "anthropic" if "anthropic" in prov else "openai"
+        return ModelConfig(prov, model, base, _first(g, "api_key", "key", "token"), "gateway")
+    sh = _simhours_env()
+    if sh.get("api_key"):
+        prov = "anthropic" if "anthropic" in sh.get("provider", "").lower() or \
+            "anthropic.com" in sh.get("base_url", "") else "openai"
+        return ModelConfig(prov, stage_model or sh.get("model", ""), sh.get("base_url", ""),
+                           sh["api_key"], "simhours_env")
+    prov = os.environ.get("VDH_MODEL_PROVIDER", "").lower() or \
+        ("anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "openai")
+    if prov == "fake":
+        return ModelConfig("fake", stage_model or "fake", source="fake")
+    key = os.environ.get("VDH_MODEL_API_KEY") or \
+        (os.environ.get("ANTHROPIC_API_KEY", "") if prov == "anthropic" else "")
+    model = stage_model or os.environ.get("VDH_MODEL") or ("claude-opus-5-5" if prov == "anthropic" else "")
+    return ModelConfig(prov, model, os.environ.get("VDH_MODEL_BASE_URL", ""), key, "env")
+
+
+class RunBudget:
+    """Per-run spend cap and kill switch, shared by every stage of a run."""
+
+    def __init__(self, run_id: str = "", usd: float | None = None, tokens: int | None = None):
+        self.run_id = run_id
+        self.usd_cap = float(os.environ.get("VDH_BUDGET_USD", "3.0")) if usd is None else usd
+        self.token_cap = int(os.environ.get("VDH_BUDGET_TOKENS", "2000000")) if tokens is None else tokens
+        self.usd = 0.0
+        self.tokens = 0
+
+    def killed(self) -> bool:
+        if os.environ.get("VDH_KILL") == "1":
+            return True
+        data = ROOT / "data"
+        return (data / "KILL").exists() or bool(self.run_id and (data / f"KILL_{self.run_id}").exists())
+
+    def check(self) -> None:
+        if self.killed():
+            raise Killed(f"kill switch is on for run {self.run_id or '-'}")
+        if self.usd >= self.usd_cap:
+            raise BudgetExceeded(f"run budget ${self.usd_cap:.2f} spent (${self.usd:.4f})")
+        if self.tokens >= self.token_cap:
+            raise BudgetExceeded(f"run token cap {self.token_cap} reached")
+
+    def add(self, r: ModelReply) -> None:
+        self.usd += r.cost_usd
+        self.tokens += r.tokens_in + r.tokens_out
+
+
+class ModelClient:
+    """complete(system, user) -> ModelReply, for one configured model service."""
+
+    def __init__(self, cfg: ModelConfig, budget: RunBudget | None = None,
+                 fake: Callable[[str, str, str], str] | None = None, timeout_s: float = 300):
+        self.cfg = cfg
+        self.budget = budget or RunBudget()
+        self.fake = fake
+        self.timeout_s = timeout_s
+
+    async def complete(self, system: str, user: str, *, stage: str = "", max_tokens: int = 16000,
+                       retries: int = 3) -> ModelReply:
+        self.budget.check()
+        t0 = time.monotonic()
+        last: Exception | None = None
+        for attempt in range(retries):
+            try:
+                if self.cfg.provider == "fake":
+                    r = self._fake(system, user, stage)
+                elif self.cfg.provider == "anthropic":
+                    r = await self._anthropic(system, user, max_tokens)
+                else:
+                    r = await self._openai(system, user, max_tokens)
+                r.seconds = round(time.monotonic() - t0, 3)
+                self.budget.add(r)
+                return r
+            except (ModelError, httpx.HTTPError, asyncio.TimeoutError) as e:
+                last = e
+                if isinstance(e, ModelError) and "refus" in str(e):
+                    break
+                await asyncio.sleep(2 * (attempt + 1))
+        raise ModelError(f"{self.cfg.provider}/{self.cfg.model} failed: {last}")
+
+    # ---- providers ------------------------------------------------------
+    def _fake(self, system: str, user: str, stage: str) -> ModelReply:
+        if self.fake is None:
+            raise ModelError("fake provider has no script")
+        text = self.fake(stage, system, user)
+        tin, tout = len(system + user) // 4, len(text) // 4
+        return ModelReply(text, "fake", self.cfg.model, tin, tout, 0.0, True)
+
+    async def _anthropic(self, system: str, user: str, max_tokens: int) -> ModelReply:
+        try:
+            import anthropic
+        except ImportError as e:  # optional dependency
+            raise ModelError("provider anthropic needs `pip install anthropic`") from e
+        kw: dict[str, Any] = {"api_key": self.cfg.api_key, "timeout": self.timeout_s, "max_retries": 2}
+        if self.cfg.base_url:
+            kw["base_url"] = self.cfg.base_url
+        client = anthropic.AsyncAnthropic(**kw)
+        req: dict[str, Any] = dict(model=self.cfg.model, max_tokens=max_tokens, system=system,
+                                   messages=[{"role": "user", "content": user}])
+        try:
+            msg = None
+            if self.cfg.model in FALLBACK_MODELS:
+                # on a policy decline the API re-runs the request on a fallback model
+                try:
+                    msg = await client.beta.messages.create(**req, betas=["server-side-fallback-2026-07-01"],
+                                                            fallbacks="default")
+                except TypeError:             # an SDK release without the parameter
+                    msg = None
+            if msg is None:
+                msg = await client.messages.create(**req)
+        except anthropic.APIConnectionError as e:
+            raise ModelError(f"connection: {e}") from e
+        except anthropic.RateLimitError as e:
+            raise ModelError(f"rate limited: {e.message}") from e
+        except anthropic.APIStatusError as e:
+            if e.status_code >= 500:
+                raise ModelError(f"server error {e.status_code}") from e
+            raise ModelError(f"refused request {e.status_code}: {e.message}") from e
+        if msg.stop_reason == "refusal":
+            raise ModelError("model refused the request")
+        text = "".join(b.text for b in msg.content if getattr(b, "type", "") == "text")
+        u = msg.usage
+        tin = (u.input_tokens or 0) + (getattr(u, "cache_read_input_tokens", 0) or 0) + \
+            (getattr(u, "cache_creation_input_tokens", 0) or 0)
+        tout = u.output_tokens or 0
+        cost, priced = cost_of(self.cfg.model, tin, tout)
+        if msg.stop_reason == "max_tokens":
+            log.warning("%s hit max_tokens; output may be cut", self.cfg.model)
+        return ModelReply(text, "anthropic", msg.model or self.cfg.model, tin, tout, cost, priced)
+
+    async def _openai(self, system: str, user: str, max_tokens: int) -> ModelReply:
+        base = (self.cfg.base_url or "https://api.openai.com/v1").rstrip("/")
+        url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
+        body = {"model": self.cfg.model, "max_tokens": max_tokens,
+                "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        async with httpx.AsyncClient(timeout=self.timeout_s) as c:
+            r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
+        if r.status_code == 429 or r.status_code >= 500:
+            raise ModelError(f"HTTP {r.status_code}: {r.text[:200]}")
+        if r.status_code >= 400:
+            raise ModelError(f"refused request HTTP {r.status_code}: {r.text[:300]}")
+        data = r.json()
+        try:
+            text = data["choices"][0]["message"]["content"] or ""
+        except (KeyError, IndexError, TypeError) as e:
+            raise ModelError(f"unexpected reply shape: {str(data)[:200]}") from e
+        u = data.get("usage") or {}
+        tin, tout = int(u.get("prompt_tokens", 0)), int(u.get("completion_tokens", 0))
+        cost, priced = cost_of(self.cfg.model, tin, tout)
+        if "cost" in u:                       # gateways that report their own cost win
+            cost, priced = float(u["cost"]), True
+        return ModelReply(text, "openai", data.get("model") or self.cfg.model, tin, tout, cost, priced)

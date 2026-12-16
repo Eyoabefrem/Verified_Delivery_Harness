@@ -12,6 +12,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]
+llm = ["anthropic"]   # only for provider=anthropic; OpenAI-compatible gateways need nothing extra
 
 [build-system]
 requires = ["setuptools>=61"]

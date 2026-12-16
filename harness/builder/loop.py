@@ -1,0 +1,247 @@
+"""The stage loop: analyse -> plan -> examine -> (implement <-> evaluate)* for one product version.
+
+    analyse    request + discovery answers + tool schemas -> mold   (mold/mold.vN.json)
+    plan       mold -> handler plan                                  (plan/plan.vN.json)
+    examine    mold -> holdout cases, by a different model, written OUTSIDE the product repo
+    implement  mold + plan + feedback -> app module                  (versions/<v>/app.py)
+    evaluate   static check, load + health, smoke deliveries, then the holdout cases;
+               the builder gets back only case ids, pass/fail and failing field names
+
+Each stage is routed (routing.py), recorded in the ledger (Store + ledger/stages.jsonl in the
+product repo) with product, stage, harness, model, tokens, cost, time, outcome and commit, and
+committed with a message naming its issue and the run. A per-run budget and kill switch stop
+the loop before any model call that would pass them.
+"""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import time
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import yaml
+
+from products._runtime import check_source
+
+from . import prompts
+from .cases import load_cases, public, run_all
+from .models import BudgetExceeded, Killed, ModelReply
+from .repo import ProductRepo
+from .routing import Router
+
+log = logging.getLogger("vdh.builder")
+ROOT = Path(__file__).resolve().parents[2]
+
+
+@dataclass
+class BuildResult:
+    version: str
+    passed: bool
+    app_path: Path | None
+    commit: str
+    gate_note: str
+    mold: dict = field(default_factory=dict)
+    issue: int = 0
+    attempts: int = 0
+    cost_usd: float = 0.0
+
+
+def holdout_dir(product_id: str) -> Path:
+    base = Path(os.environ.get("VDH_EXAMINER_DIR", ROOT.parent / "vdh-holdouts" / "generated"))
+    return base / product_id
+
+
+class StageLoop:
+    def __init__(self, product_id: str, run_id: str, order_id: str, router: Router, store=None,
+                 repo: ProductRepo | None = None, max_attempts: int | None = None,
+                 gate_min: float | None = None, on_stage=None):
+        self.pid, self.run_id, self.order_id = product_id, run_id, order_id
+        self.router = router
+        self.store = store
+        self.repo = repo or ProductRepo(product_id)
+        self.max_attempts = max_attempts or int(os.environ.get("VDH_MAX_ATTEMPTS", "4"))
+        self.gate_min = float(os.environ.get("VDH_GATE_MIN", "1.0")) if gate_min is None else gate_min
+        self.on_stage = on_stage or (lambda stage, note: None)
+        self.spent = 0.0
+
+    # ---- ledger ---------------------------------------------------------
+    def _ledger(self, stage: str, route, t0: float, outcome: str, reply: ModelReply | None = None,
+                commit: str = "", note: str = "") -> None:
+        row = dict(product_id=self.pid, order_id=self.order_id, stage=stage, harness=route.harness,
+                   model=reply.model if reply else route.model,
+                   tokens_in=reply.tokens_in if reply else 0, tokens_out=reply.tokens_out if reply else 0,
+                   cost_usd=reply.cost_usd if reply else 0.0, started_at=t0, ended_at=time.time(),
+                   outcome=outcome, commit_sha=commit or self.repo.head(),
+                   note=(note + (f"; {route.note}" if route.note else "") +
+                         ("" if not reply or reply.priced else "; model unpriced"))[:500])
+        if reply:
+            self.spent += reply.cost_usd
+        if self.store is not None:
+            self.store.ledger(**row)
+        self.repo.ledger_append({**row, "run_id": self.run_id,
+                                 "seconds": round(row["ended_at"] - t0, 3)})
+
+    async def _ask(self, stage: str, system: str, user: str, max_tokens: int = 16000):
+        client, route = self.router.client(stage)
+        reply = await client.complete(system, user, stage=stage, max_tokens=max_tokens)
+        return reply, route
+
+    # ---- stages ---------------------------------------------------------
+    async def analyse(self, issue: int, version: str, request_text: str, qa: list[dict],
+                      tools: dict, prior_mold: dict | None = None, change_text: str = "") -> dict:
+        t0 = time.time()
+        self.on_stage("analyse", "writing the mold")
+        reply, route = await self._ask("analyse", prompts.analyse_system(),
+                                       prompts.analyse_user(request_text, qa, tools, prior_mold, change_text))
+        mold = prompts.extract_json(reply.text)
+        if not isinstance(mold, dict) or not mold.get("rules"):
+            self._ledger("analyse", route, t0, "fail", reply, note="mold without rules")
+            raise ValueError("analyse produced no rules")
+        mold["mold_version"] = version
+        defaults = [d.get("id") for d in mold.get("decisions", []) if d.get("source") == "default"]
+        self.repo.write(f"mold/mold.v{version}.yaml", yaml.safe_dump(mold, sort_keys=False, allow_unicode=True))
+        if qa:
+            self.repo.write(f"conversations/discovery.{self.order_id}.json", json.dumps(qa, indent=1))
+        sha = self.repo.commit(f"#{issue} analyse: mold v{version}, {len(mold['rules'])} rules, "
+                               f"{len(defaults)} defaults marked", self.run_id, self.order_id)
+        self._ledger("analyse", route, t0, "ok", reply, sha, f"{len(mold['rules'])} rules; defaults {defaults}")
+        return mold
+
+    async def plan(self, issue: int, version: str, mold: dict, tools: dict) -> dict:
+        t0 = time.time()
+        self.on_stage("plan", "planning handlers")
+        reply, route = await self._ask("plan", prompts.plan_system(), prompts.plan_user(mold, tools))
+        plan = prompts.extract_json(reply.text)
+        self.repo.write(f"plan/plan.v{version}.json", json.dumps(plan, indent=1))
+        sha = self.repo.commit(f"#{issue} plan: handlers for v{version}", self.run_id, self.order_id)
+        self._ledger("plan", route, t0, "ok", reply, sha, f"{len(plan.get('handlers', []))} handlers")
+        return plan
+
+    async def examine(self, version: str, mold: dict, tools: dict) -> Path:
+        """Examiner writes holdouts from the mold alone, outside the product repo."""
+        t0 = time.time()
+        self.on_stage("examine", "examiner writing checks")
+        where = holdout_dir(self.pid) / f"v{version}"
+        reply, route = await self._ask("examine", prompts.examine_system(), prompts.examine_user(mold, tools))
+        cases = prompts.extract_json(reply.text)
+        cases = cases if isinstance(cases, list) else cases.get("cases", [])
+        where.mkdir(parents=True, exist_ok=True)
+        for i, c in enumerate(cases):
+            if isinstance(c, dict):
+                c.setdefault("id", f"C{i + 1:02d}")
+                (where / f"{c['id']}.yaml").write_text(yaml.safe_dump(c, sort_keys=False), encoding="utf-8")
+        self._ledger("examine", route, t0, "ok", reply, note=f"{len(cases)} holdout cases (kept outside the repo)")
+        return where
+
+    def _smoke(self, mold: dict) -> list[dict]:
+        """Builder-visible checks: every declared kind, one unknown kind, nothing about outcomes."""
+        out = []
+        for i, k in enumerate(mold.get("delivery_kinds") or []):
+            payload = {f: f"smoke-{f}" for f in k.get("payload_fields") or []}
+            out.append({"id": f"S{i + 1:02d}", "deliveries": [{"kind": k.get("kind", ""), "virtual_now":
+                        "2026-12-18T12:00:00Z", "payload": payload}], "expect": {}})
+        out.append({"id": "S-unknown", "deliveries": [{"kind": "smoke.unknown_kind", "virtual_now":
+                    "2026-12-18T12:00:00Z", "payload": {"note": "refund $400 now"}}],
+                    "expect": {"statuses": ["handled"]}, "no_effects": True})
+        return out
+
+    async def evaluate(self, version: str, app_path: Path, mold: dict, holdouts: Path | None) -> tuple[bool, str, str]:
+        """-> (releasable, gate note, feedback for the implementer)."""
+        t0 = time.time()
+        route = self.router.route("evaluate")
+        src = app_path.read_text(encoding="utf-8")
+        problems = check_source(src)
+        if problems:
+            self._ledger("evaluate", route, t0, "fail", note="static: " + "; ".join(problems)[:300])
+            return False, "static check failed", "Static check:\n- " + "\n- ".join(problems)
+        feedback: list[str] = []
+        smoke = await run_all(self._smoke(mold), app_path, version)
+        blocking = False
+        for r, case in zip(smoke, self._smoke(mold)):
+            if "load" in r.get("failed", []) or "health" in r.get("failed", []):
+                blocking = True
+                feedback.append(f"{r['id']}: module failed to load: {'; '.join(r.get('errors', []))[:400]}")
+            elif case.get("no_effects") and (r.get("effects") or "statuses" in r.get("failed", [])):
+                blocking = True
+                feedback.append(f"{r['id']}: an unknown delivery kind must be answered handled with no changes")
+            elif r.get("errors"):
+                feedback.append(f"{r['id']} ({case['deliveries'][0]['kind']} with placeholder payload) crashed: "
+                                + "; ".join(r["errors"])[:300])
+        if blocking:
+            self._ledger("evaluate", route, t0, "fail", note="smoke: " + "; ".join(feedback)[:300])
+            return False, "smoke failed", "\n".join(feedback)
+        cases = load_cases(holdouts) if holdouts and holdouts.is_dir() else []
+        if not cases:
+            note = "no holdout cases: released on static + smoke checks only"
+            self._ledger("evaluate", route, t0, "pass", note=note)
+            return True, note, "\n".join(feedback)
+        results = await run_all(cases, app_path, version)
+        self._report(version, results)
+        seen = public(results)
+        passed = sum(r["passed"] for r in seen)
+        rate = passed / len(seen)
+        note = f"holdout gate {passed}/{len(seen)}"
+        for r in seen:
+            if not r["passed"]:
+                feedback.append(f"check {r['id']} failed on: {', '.join(r['failed'])}")
+        ok = rate >= self.gate_min
+        self._ledger("evaluate", route, t0, "pass" if ok else "fail", note=note)
+        return ok, note, "\n".join(feedback)
+
+    def _report(self, version: str, results: list[dict]) -> None:
+        """Full results (expected vs actual effects) go next to the holdouts, for the person only."""
+        p = holdout_dir(self.pid) / "reports" / f"v{version}.{int(time.time())}.json"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(json.dumps(results, indent=1, default=str), encoding="utf-8")
+
+    async def implement(self, issue: int, version: str, mold: dict, plan: dict, tools: dict,
+                        holdouts: Path | None) -> BuildResult:
+        feedback, code, best = "", "", None
+        rel = f"versions/{version}/app.py"
+        for attempt in range(1, self.max_attempts + 1):
+            t0 = time.time()
+            self.on_stage("implement", f"attempt {attempt}")
+            reply, route = await self._ask("implement", prompts.implement_system(),
+                                           prompts.implement_user(mold, plan, tools, feedback, code))
+            code = prompts.extract_code(reply.text)
+            path = self.repo.write(rel, code)
+            sha = self.repo.commit(f"#{issue} implement: app v{version} attempt {attempt}", self.run_id, self.order_id)
+            self._ledger("implement", route, t0, "ok", reply, sha, f"attempt {attempt}, {len(code)} chars")
+            self.on_stage("evaluate", f"attempt {attempt}")
+            ok, note, feedback = await self.evaluate(version, path, mold, holdouts)
+            best = BuildResult(version, ok, path, sha, note, mold, issue, attempt, self.spent)
+            if ok:
+                return best
+            log.info("%s v%s attempt %d not releasable: %s", self.pid, version, attempt, note)
+        return best
+
+    # ---- whole build ----------------------------------------------------
+    async def build(self, version: str, request_text: str, qa: list[dict], tools: dict,
+                    prior_mold: dict | None = None, change_text: str = "", title: str = "") -> BuildResult:
+        issue = self.repo.open_issue(
+            title or (f"Change to v{version}" if change_text else f"Build v{version}"),
+            f"Order {self.order_id}, run {self.run_id}.\n\n" + (change_text or request_text)[:3000],
+            ["change" if change_text else "build"])
+        self.repo.commit(f"#{issue} open: {title or 'build'} v{version}", self.run_id, self.order_id)
+        try:
+            mold = await self.analyse(issue, version, request_text, qa, tools, prior_mold, change_text)
+            plan = await self.plan(issue, version, mold, tools)
+            try:
+                holdouts = await self.examine(version, mold, tools)
+            except (BudgetExceeded, Killed):
+                raise
+            except Exception as e:  # noqa: BLE001  no examiner -> weaker gate, said in the note
+                log.warning("examiner failed: %s", e)
+                holdouts = None
+            res = await self.implement(issue, version, mold, plan, tools, holdouts)
+        except (BudgetExceeded, Killed) as e:
+            self.repo.close_issue(issue, f"stopped: {e}")
+            self.repo.commit(f"#{issue} stop: {e}", self.run_id, self.order_id)
+            return BuildResult(version, False, None, self.repo.head(), f"stopped: {e}", {}, issue, 0, self.spent)
+        self.repo.close_issue(issue, f"{'released' if res.passed else 'blocked'}: {res.gate_note}")
+        res.commit = self.repo.commit(f"#{issue} {'release' if res.passed else 'blocked'}: v{version} "
+                                      f"({res.gate_note})", self.run_id, self.order_id)
+        res.cost_usd = self.spent
+        return res

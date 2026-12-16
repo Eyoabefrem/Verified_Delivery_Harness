@@ -53,9 +53,20 @@ async def describe() -> dict:
         "name": "Verified Delivery Harness",
         "version": __version__,
         "repo_url": config.current().repo_url,
-        "harnesses": ["claude-code"],
-        "models": ["claude-sonnet-5-5", "claude-haiku-5-5"],
+        "harnesses": ["vdh-builder", "vdh-examiner", "vdh-gate"],
+        "models": _routed_models(),
     }
+
+
+def _routed_models() -> list[str]:
+    """The models the stage loop is routed to right now (no network call)."""
+    try:
+        from .builder.routing import STAGES, Router as BuildRouter
+        r = BuildRouter()
+        models = sorted({r.route(s).model for s in STAGES} - {"none", ""})
+        return models or ["none (deterministic apps only)"]
+    except Exception:  # noqa: BLE001  describe must always answer
+        return ["unknown"]
 
 
 @mcp.tool()

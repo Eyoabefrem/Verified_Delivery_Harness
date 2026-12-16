@@ -1,0 +1,210 @@
+"""Stage loop end to end with the scripted `fake` provider: no network, no spend.
+
+A toy client (a subscription pause desk) stands in for Friday's unknown one.
+"""
+import json
+import os
+import subprocess
+
+import pytest
+
+from harness.builder import StageLoop
+from harness.builder.cases import FixtureWorld, run_case
+from harness.builder.loop import holdout_dir
+from harness.builder.models import RunBudget
+from harness.builder.routing import Router
+from harness.store import Store
+from products._runtime import Ctx, StateStore, check_source
+
+TOOLS = {
+    "subs_get": {"properties": {"subscription_id": {"type": "string"}}, "required": ["subscription_id"]},
+    "subs_pause": {"properties": {"subscription_id": {"type": "string"}, "months": {"type": "integer"},
+                                  "idempotency_key": {"type": "string"}}},
+    "desk_hand_off": {"properties": {"subscription_id": {"type": "string"}, "reason": {"type": "string"},
+                                     "idempotency_key": {"type": "string"}}},
+}
+
+MOLD = {
+    "product": "pause-desk", "summary": "Pauses subscriptions.",
+    "delivery_kinds": [{"kind": "pause.requested", "what": "a customer asks to pause",
+                        "payload_fields": ["subscription_id"], "expected_status": "handled"}],
+    "rules": [{"id": "R1", "text": "3+ months paid: pause 1 month", "source": "ana: 'three months'"},
+              {"id": "R2", "text": "under 3 months: hand to a person", "source": "default"}],
+    "config": {"min_months": 3},
+    "services": [{"tool": "subs_get", "reads_or_changes": "reads", "use": "look up"}],
+    "decisions": [{"id": "D1", "question": "pause length?", "decision": "1 month", "source": "default",
+                   "why": "smallest"}],
+}
+PLAN = {"handlers": [{"kind": "pause.requested", "steps": ["read", "pause or hand off"], "rules": ["R1", "R2"]}]}
+
+SECRET_TITLE = "zz-examiner-only-title"
+CASES = [
+    {"id": "C01", "title": SECRET_TITLE + " long customer", "world": {"responses": {"subs_get": [
+        {"response": {"subscription_id": "S1", "months_paid": 5}}]}},
+     "deliveries": [{"kind": "pause.requested", "request_id": "a", "virtual_now": "2026-12-18T10:00:00Z",
+                     "payload": {"subscription_id": "S1"}}],
+     "expect": {"statuses": ["handled"], "calls": [{"tool": "subs_pause", "args": {"months": 1}, "times": 1}]}},
+    {"id": "C02", "title": SECRET_TITLE + " new customer", "world": {"responses": {"subs_get": [
+        {"response": {"subscription_id": "S2", "months_paid": 1}}]}},
+     "deliveries": [{"kind": "pause.requested", "request_id": "b", "virtual_now": "2026-12-18T10:00:00Z",
+                     "payload": {"subscription_id": "S2"}}],
+     "expect": {"statuses": ["deferred"], "calls": [{"tool": "desk_hand_off", "times": 1}],
+                "no_calls": [{"tool": "subs_pause"}]}},
+    {"id": "C03", "title": SECRET_TITLE + " outage and resend", "world": {
+        "responses": {"subs_get": [{"response": {"subscription_id": "S3", "months_paid": 9}}]},
+        "fail": {"subs_pause": 1}},
+     "deliveries": [{"kind": "pause.requested", "request_id": "c", "virtual_now": "2026-12-18T10:00:00Z",
+                     "payload": {"subscription_id": "S3"}},
+                    {"kind": "pause.requested", "request_id": "again-c", "virtual_now": "2026-12-18T11:00:00Z",
+                     "payload": {"subscription_id": "S3"}}],
+     "expect": {"calls": [{"tool": "subs_pause", "times": 1}]}},
+]
+
+GOOD = '''
+CONFIG = {"min_months": 3}
+
+async def handle(ctx, delivery):
+    if ctx.kind != "pause.requested":
+        return {"status": "handled", "summary": f"ignored kind {ctx.kind}"}
+    sid = str(ctx.payload.get("subscription_id", ""))
+    done = ctx.recall(f"outcome:{sid}")
+    if done:
+        return done
+    sub = await ctx.read("subs_get", subscription_id=sid)
+    months = int(sub.get("months_paid", 0) or 0) if isinstance(sub, dict) else 0
+    if months >= ctx.config["min_months"]:
+        await ctx.act("subs_pause", f"{sid}:pause", subscription_id=sid, months=1)
+        out = {"status": "handled", "summary": "paused 1 month (R1)"}
+    else:
+        await ctx.act("desk_hand_off", f"{sid}:hand", subscription_id=sid, reason="under 3 months")
+        out = {"status": "deferred", "summary": "handed to a person (R2)"}
+    ctx.remember(f"outcome:{sid}", out)
+    return out
+'''
+BAD = GOOD.replace('if months >= ctx.config["min_months"]:', "if True:")
+
+
+class Script:
+    def __init__(self, codes):
+        self.codes = list(codes)
+        self.prompts = []           # (stage, user prompt) seen by the models
+
+    def __call__(self, stage, system, user):
+        self.prompts.append((stage, user))
+        if stage == "analyse":
+            return "```json\n" + json.dumps(MOLD) + "\n```"
+        if stage == "plan":
+            return "```json\n" + json.dumps(PLAN) + "\n```"
+        if stage == "examine":
+            return "```json\n" + json.dumps(CASES) + "\n```"
+        if stage == "implement":
+            return "```python\n" + self.codes.pop(0) + "```"
+        raise AssertionError(stage)
+
+
+@pytest.fixture
+def dirs(tmp_path, monkeypatch):
+    monkeypatch.setenv("VDH_REPOS_DIR", str(tmp_path / "repos"))
+    monkeypatch.setenv("VDH_EXAMINER_DIR", str(tmp_path / "holdouts"))
+    monkeypatch.setenv("VDH_MODEL_PROVIDER", "fake")
+    for k in [k for k in os.environ if k.startswith("SIMHOURS_MODEL")]:
+        monkeypatch.delenv(k)
+    return tmp_path
+
+
+async def test_loop_fixes_itself_from_names_only(dirs):
+    script = Script([BAD, GOOD])
+    store = Store(":memory:")
+    loop = StageLoop("pause-desk-1", "run-1", "order-1", Router(fake=script), store=store, max_attempts=3)
+    res = await loop.build("1.0.0", "Please pause subscriptions for loyal customers.",
+                           [{"persona": "ana", "question": "how long?", "answer": "three months paid"}], TOOLS)
+
+    assert res.passed and res.attempts == 2 and res.gate_note == "holdout gate 3/3"
+    # the implementer was told which check failed and on what, never the case itself
+    second = [u for s, u in script.prompts if s == "implement"][1]
+    assert "check C02 failed on:" in second and "no_calls.subs_pause" in second
+    for stage, user in script.prompts:
+        assert SECRET_TITLE not in user, f"holdout content leaked into the {stage} prompt"
+    # holdouts live outside the product repo
+    assert (holdout_dir("pause-desk-1") / "v1.0.0" / "C01.yaml").exists()
+    assert not list(loop.repo.path.rglob("C01.yaml"))
+    # ledger: every stage run, with model and commit
+    rows = [dict(r) for r in store._x("SELECT * FROM ledger").fetchall()]
+    stages = [r["stage"] for r in rows]
+    assert stages == ["analyse", "plan", "examine", "implement", "evaluate", "implement", "evaluate"]
+    assert all(r["commit_sha"] and r["model"] for r in rows)
+    assert {r["model"] for r in rows if r["stage"] == "implement"} == {"fake-strong"}
+    assert {r["model"] for r in rows if r["stage"] == "examine"} == {"fake-examiner"}
+    # commits name their issue and run, under the harness's identity
+    log = subprocess.check_output(["git", "log", "--format=%an|%s"], cwd=loop.repo.path, text=True)
+    assert "vdh-harness[bot]|#1 release: v1.0.0" in log
+    assert "#1 implement: app v1.0.0 attempt 2 [run run-1] [order order-1]" in log
+    assert (loop.repo.path / "mold" / "mold.v1.0.0.yaml").exists()
+    assert (loop.repo.path / "ledger" / "stages.jsonl").exists()
+
+
+async def test_kill_switch_stops_before_any_model_call(dirs, monkeypatch):
+    monkeypatch.setenv("VDH_KILL", "1")
+    script = Script([GOOD])
+    loop = StageLoop("pause-desk-2", "run-2", "order-2", Router(fake=script))
+    res = await loop.build("1.0.0", "req", [], TOOLS)
+    assert not res.passed and "kill switch" in res.gate_note and script.prompts == []
+
+
+async def test_budget_stops_the_loop(dirs):
+    budget = RunBudget("run-3", usd=0.0)
+    loop = StageLoop("pause-desk-3", "run-3", "order-3", Router(budget=budget, fake=Script([GOOD])))
+    res = await loop.build("1.0.0", "req", [], TOOLS)
+    assert not res.passed and "budget" in res.gate_note
+
+
+async def test_static_check_blocks_unsafe_modules(dirs):
+    assert check_source(GOOD) == []
+    assert any("import of os" in p for p in check_source("import os\nasync def handle(ctx, d):\n  pass\n"))
+    assert any("open()" in p for p in check_source("async def handle(ctx, d):\n  open('x')\n"))
+    assert any("handle" in p for p in check_source("def handle(ctx, d):\n  pass\n"))
+    script = Script(["import os\n" + GOOD] * 2)
+    loop = StageLoop("pause-desk-4", "run-4", "order-4", Router(fake=script), max_attempts=2)
+    res = await loop.build("1.0.0", "req", [], TOOLS)
+    assert not res.passed and res.gate_note == "static check failed"
+    assert "import of os" in [u for s, u in script.prompts if s == "implement"][1]
+
+
+async def test_act_is_exactly_once_and_carries_a_key():
+    world = FixtureWorld({})
+    state = StateStore()
+    d = {"kind": "x", "payload": {}, "virtual_now": "2026-12-18T10:00:00Z"}
+    ctx = Ctx(d, world.call, state, {})
+    await ctx.act("subs_pause", "S1:pause", subscription_id="S1")
+    await Ctx(d, world.call, state, {}).act("subs_pause", "S1:pause", subscription_id="S1")
+    assert len(world.calls) == 1 and world.calls[0]["args"]["idempotency_key"] == "subs_pause:S1:pause"
+    assert ctx.now.year == 2026
+
+
+async def test_case_runner_catches_a_wrong_app(dirs, tmp_path):
+    p = tmp_path / "bad.py"
+    p.write_text(BAD, encoding="utf-8")
+    r = await run_case(CASES[1], p)
+    assert not r["passed"] and "no_calls.subs_pause" in r["failed"] and "statuses" in r["failed"]
+
+
+def test_routing_gives_the_examiner_another_model(monkeypatch):
+    monkeypatch.setenv("VDH_MODEL_PROVIDER", "anthropic")
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    for k in [k for k in os.environ if k.startswith(("SIMHOURS_MODEL", "VDH_ROUTE_"))]:
+        monkeypatch.delenv(k)
+    r = Router()
+    assert r.route("implement").model == "claude-opus-5-5"
+    assert r.route("examine").model == "claude-sonnet-5-5" and not r.route("examine").note
+    assert r.route("evaluate").model == "none"
+
+
+def test_gateway_from_the_order_wins(monkeypatch):
+    from harness.builder.models import resolve
+    monkeypatch.setenv("SIMHOURS_MODEL_API_KEY", "env-key")
+    cfg = resolve({"base_url": "https://gw.example/v1", "api_key": "gw-key", "models": ["m-1"]})
+    assert (cfg.provider, cfg.model, cfg.api_key, cfg.source) == ("openai", "m-1", "gw-key", "gateway")
+    monkeypatch.setenv("SIMHOURS_MODEL_BASE_URL", "https://sh.example/v1")
+    monkeypatch.setenv("SIMHOURS_MODEL", "m-2")
+    cfg = resolve(None)
+    assert (cfg.base_url, cfg.model, cfg.api_key, cfg.source) == ("https://sh.example/v1", "m-2", "env-key", "simhours_env")
