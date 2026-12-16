@@ -240,6 +240,36 @@ async def test_mold_with_gaps_is_sent_back_once(dirs):
     assert mold == dict(MOLD, mold_version="1.0.0")
 
 
+def test_cases_off_the_data_contract_are_named():
+    from harness.builder.cases import case_problems
+    mold = dict(MOLD, data={"subs_get": {"returns": {"subscription_id": "str", "months_paid": "int"}}},
+                payloads={"pause.requested": {"subscription_id": "str"}})
+    assert case_problems(CASES[0], mold) == []
+    renamed = json.loads(json.dumps(CASES[0]))
+    renamed["world"]["responses"]["subs_get"][0]["response"] = {"subscription_id": "S1", "paid_months": 5}
+    wrapped = json.loads(json.dumps(CASES[0]))
+    wrapped["world"]["responses"]["subs_get"][0]["response"] = {"data": {"months_paid": 5}}
+    extra = json.loads(json.dumps(CASES[0]))
+    extra["world"]["responses"]["subs_get"][0]["response"]["plan"] = "gold"
+    assert case_problems(renamed, mold) and case_problems(wrapped, mold) and not case_problems(extra, mold)
+
+
+async def test_prompt_too_large_falls_back_to_lean(dirs):
+    from harness.builder.models import TooLarge
+
+    class Small(Script):
+        def __call__(self, stage, system, user):
+            if stage == "implement" and "PLAN:" in user:
+                raise TooLarge("HTTP 413: request 900 tokens over the per-minute limit", 900)
+            return super().__call__(stage, system, user)
+    script = Small([GOOD])
+    loop = StageLoop("pause-desk-7", "run-7", "order-7", Router(fake=script))
+    res = await loop.build("1.0.0", "pause desk", [], TOOLS)
+    assert res.passed
+    sent = [u for s, u in script.prompts if s == "implement"]
+    assert sent and "PLAN:" not in sent[-1] and "MOLD:" in sent[-1]
+
+
 def test_cut_off_reply_keeps_the_cases_that_closed():
     from harness.builder.prompts import salvage_objects
     whole = "```json\n" + json.dumps(CASES)

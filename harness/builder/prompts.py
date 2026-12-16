@@ -162,10 +162,22 @@ def implement_system() -> str:
             + "\nReply with the complete module in one ```python block and nothing else.")
 
 
+def _compact(o) -> str:
+    return json.dumps(o, separators=(",", ":"), ensure_ascii=False)
+
+
+LEAN_DROP = ("examples", "success", "summary")
+
+
 def implement_user(mold: dict, plan: dict, tools: dict[str, dict], feedback: str = "",
-                   previous_code: str = "") -> str:
-    parts = ["MOLD:\n" + json.dumps(mold, indent=1), "PLAN:\n" + json.dumps(plan, indent=1),
-             "TOOLS (exact names and argument schemas):\n" + _tools_brief(tools, full=True), RUNTIME_DOC]
+                   previous_code: str = "", lean: bool = False) -> str:
+    """`lean` is for providers with a small per-minute token window: the mold stays whole except
+    its examples and success notes, and the plan (already turned into code once) is left out."""
+    m = {k: v for k, v in mold.items() if k not in LEAN_DROP} if lean else mold
+    parts = ["MOLD:\n" + _compact(m)]
+    if not lean:
+        parts.append("PLAN:\n" + _compact(plan))
+    parts += ["TOOLS (exact names and argument schemas):\n" + _tools_brief(tools, full=True), RUNTIME_DOC]
     if previous_code and feedback:
         parts.append("YOUR PREVIOUS VERSION:\n```python\n" + previous_code + "\n```")
     if feedback:

@@ -110,6 +110,42 @@ class FixtureWorld:
         return resp
 
 
+def _fields(spec: Any) -> set[str]:
+    return {str(k) for k in spec} if isinstance(spec, (dict, list)) else set()
+
+
+def _off_contract(got: dict, want: set[str]) -> bool:
+    """A record breaks the contract when it shares no field with it (wrapped, or all renamed),
+    or when it lacks a contract field while carrying a field the contract does not know
+    (one renamed). Extra fields alone are harmless: an app reads only what the mold names."""
+    keys = set(got)
+    if not want or not keys:
+        return False
+    return not (keys & want) or bool((want - keys) and (keys - want - {"error"}))
+
+
+def case_problems(case: dict, mold: dict) -> list[str]:
+    """Where an examiner's case uses data shapes the mold does not give. The builder is held
+    to the mold's `data` and `payloads`; a case off that contract tests a guess, not a rule."""
+    data = {t: _fields((v or {}).get("returns") if isinstance(v, dict) else None)
+            for t, v in (mold.get("data") or {}).items()}
+    pay = {str(k.get("kind")): _fields(k.get("payload_fields"))
+           for k in mold.get("delivery_kinds") or [] if isinstance(k, dict)}
+    for kind, spec in (mold.get("payloads") or {}).items():
+        pay[str(kind)] = pay.get(str(kind), set()) | _fields(spec)
+    out = []
+    for tool, rows in ((case.get("world") or {}).get("responses") or {}).items():
+        for r in rows if isinstance(rows, list) else []:
+            resp = r.get("response") if isinstance(r, dict) else None
+            if isinstance(resp, dict) and not resp.get("error") and _off_contract(resp, data.get(tool, set())):
+                out.append(f"{tool} response fields differ from the mold's data")
+    for d in case.get("deliveries") or []:
+        p = d.get("payload") if isinstance(d, dict) else None
+        if isinstance(p, dict) and _off_contract(p, pay.get(str(d.get("kind")), set())):
+            out.append(f"{d.get('kind')} payload fields differ from the mold's payloads")
+    return out
+
+
 def load_cases(where: Path) -> list[dict]:
     out = []
     for p in sorted(Path(where).glob("*")):

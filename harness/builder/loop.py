@@ -26,8 +26,8 @@ import yaml
 from products._runtime import check_source
 
 from . import prompts
-from .cases import load_cases, public, run_all
-from .models import BudgetExceeded, Killed, ModelError, ModelReply
+from .cases import case_problems, load_cases, public, run_all
+from .models import BudgetExceeded, Killed, ModelError, ModelReply, TooLarge
 from .repo import ProductRepo
 from .routing import Router
 
@@ -168,7 +168,11 @@ class StageLoop:
             except ValueError:
                 got = prompts.salvage_objects(reply.text)
                 notes.append(f"reply cut off, kept {len(got)} complete cases")
-            cases += [c for c in got if isinstance(c, dict) and c.get("deliveries")]
+            got = [c for c in got if isinstance(c, dict) and c.get("deliveries")]
+            fit = [c for c in got if not case_problems(c, mold)]
+            if len(fit) < len(got):          # counts only: the builder side never sees why
+                notes.append(f"dropped {len(got) - len(fit)} cases off the mold's data contract")
+            cases += fit
             if len(cases) >= MIN_HOLDOUTS:
                 break
         where.mkdir(parents=True, exist_ok=True)
@@ -254,13 +258,28 @@ class StageLoop:
     async def implement(self, issue: int, version: str, mold: dict, plan: dict, tools: dict,
                         holdouts: Path | None) -> BuildResult:
         feedback, code, best = "", "", None
+        lean = False                      # sticky once a provider's window proved too small
         rel = f"versions/{version}/app.py"
         for attempt in range(1, self.max_attempts + 1):
             t0 = time.time()
             self.on_stage("implement", f"attempt {attempt}")
             try:
-                reply, route = await self._ask("implement", prompts.implement_system(),
-                                               prompts.implement_user(mold, plan, tools, feedback, code))
+                # Too big for the window: first the lean prompt, then without the previous code.
+                for shape in ("full", "lean", "no-code"):
+                    if shape == "full" and lean:
+                        continue
+                    try:
+                        reply, route = await self._ask("implement", prompts.implement_system(),
+                                                       prompts.implement_user(mold, plan, tools, feedback,
+                                                                              "" if shape == "no-code" else code,
+                                                                              lean=shape != "full"))
+                        break
+                    except TooLarge:
+                        if shape == "no-code":
+                            raise
+                        log.info("%s v%s attempt %d: prompt too large, trying %s", self.pid, version,
+                                 attempt, "lean" if shape == "full" else "without the previous code")
+                        lean = True
             except ModelError as e:
                 if best is None:
                     raise

@@ -257,10 +257,12 @@ class ModelClient:
                 self.budget.add(r)
                 return r
             except TooLarge as e:             # input + max_tokens above the window: ask for less output
+                if isinstance(last, TooLarge) and last.over == e.over:
+                    raise e                   # less output changed nothing: the input itself is too big
                 last = e
                 smaller = max_tokens - e.over - 300
                 if smaller < 1024:
-                    break
+                    raise e
                 log.info("%s request too large; max_tokens %d -> %d", self.cfg.model, max_tokens, smaller)
                 max_tokens = smaller
                 continue
@@ -276,6 +278,8 @@ class ModelClient:
                 if isinstance(e, ModelError) and "refus" in str(e):
                     break
                 await asyncio.sleep(2 * (attempt + 1))
+        if isinstance(last, TooLarge):
+            raise last
         raise ModelError(f"{self.cfg.provider}/{self.cfg.model} failed: {last}")
 
     # ---- providers ------------------------------------------------------
