@@ -1,0 +1,4 @@
+We run Pine Ridge, a coffee subscription. Customers ask to pause their subscription
+through our help desk. We want software that reads each pause request, looks up the
+subscription, pauses it for one month when the customer has paid at least three months,
+and hands everyone else to our team. A request repeated under a new id must not pause twice.

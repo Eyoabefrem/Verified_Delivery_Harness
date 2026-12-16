@@ -1,0 +1,3 @@
+{"subs_get": {"type": "object", "properties": {"subscription_id": {"type": "string"}}, "required": ["subscription_id"]},
+ "subs_pause": {"type": "object", "properties": {"subscription_id": {"type": "string"}, "months": {"type": "integer"}, "idempotency_key": {"type": "string"}}, "required": ["subscription_id", "months", "idempotency_key"]},
+ "desk_hand_off": {"type": "object", "properties": {"subscription_id": {"type": "string"}, "reason": {"type": "string"}, "idempotency_key": {"type": "string"}}, "required": ["subscription_id", "reason", "idempotency_key"]}}

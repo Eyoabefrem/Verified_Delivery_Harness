@@ -1,0 +1,3 @@
+[{"persona": "ana", "question": "Who may pause?", "answer": "Anyone with at least three paid months. Newer customers go to the team."},
+ {"persona": "ana", "question": "How long is a pause?", "answer": "One month, never more."},
+ {"persona": "ops", "question": "How do systems fail?", "answer": "The subscription service sometimes returns 503; retry with the same idempotency key."}]
