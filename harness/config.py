@@ -31,11 +31,20 @@ def _read_dotenv(path: str = ".env") -> dict[str, str]:
     return out
 
 
+_FROM_DOTENV: dict[str, str] = {}
+
+
 def _load_dotenv(path: str = ".env") -> None:
-    """Apply .env to os.environ; values from the real environment win."""
+    """Apply .env to os.environ. Values from the real environment win, and so does
+    anything set at runtime by someone else: only values .env itself put there are
+    refreshed when the file changes."""
     for k, v in _read_dotenv(path).items():
-        if k not in _PROCESS_ENV:
-            os.environ[k] = v
+        if k in _PROCESS_ENV:
+            continue
+        if k in os.environ and os.environ[k] != _FROM_DOTENV.get(k):
+            continue
+        os.environ[k] = v
+        _FROM_DOTENV[k] = v
 
 
 def load() -> Settings:

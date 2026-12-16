@@ -54,6 +54,33 @@ class ModelError(RuntimeError):
     pass
 
 
+class RateLimited(ModelError):
+    def __init__(self, msg: str, wait_s: float):
+        super().__init__(msg)
+        self.wait_s = wait_s
+
+
+def _wait_from(r: httpx.Response) -> float:
+    for h in ("retry-after", "x-ratelimit-reset-tokens", "x-ratelimit-reset-requests"):
+        v = r.headers.get(h)
+        if not v:
+            continue
+        try:
+            return min(65.0, max(1.0, float(v)))
+        except ValueError:                     # Groq style "7.66s" / "1m2.5s"
+            import re
+            m = re.fullmatch(r"(?:(\d+)m)?([\d.]+)s", v.strip())
+            if m:
+                return min(65.0, max(1.0, int(m.group(1) or 0) * 60 + float(m.group(2))))
+    return 20.0
+
+
+def strip_think(text: str) -> str:
+    """Reasoning models (qwen3, deepseek) may put <think>...</think> before the answer."""
+    import re
+    return re.sub(r"<think>.*?</think>", "", text or "", flags=re.S).strip()
+
+
 @dataclass
 class ModelReply:
     text: str
@@ -112,6 +139,15 @@ def _simhours_env() -> dict[str, str]:
     return out
 
 
+# OpenAI-compatible services known by name: provider alias -> default base URL
+ALIASES = {
+    "groq": "https://api.groq.com/openai/v1",
+    "gemini": "https://generativelanguage.googleapis.com/v1beta/openai",
+    "openai": "https://api.openai.com/v1",
+    "openrouter": "https://openrouter.ai/api/v1",
+}
+
+
 def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
     """The model service to use for one stage. stage_model overrides the model name."""
     g = gateway or {}
@@ -136,7 +172,11 @@ def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
     key = os.environ.get("VDH_MODEL_API_KEY") or \
         (os.environ.get("ANTHROPIC_API_KEY", "") if prov == "anthropic" else "")
     model = stage_model or os.environ.get("VDH_MODEL") or ("claude-opus-5-5" if prov == "anthropic" else "")
-    return ModelConfig(prov, model, os.environ.get("VDH_MODEL_BASE_URL", ""), key, "env")
+    base = os.environ.get("VDH_MODEL_BASE_URL", "")
+    if prov != "anthropic":
+        base = base or ALIASES.get(prov, "")
+        prov = "openai"                        # every other service speaks the OpenAI API
+    return ModelConfig(prov, model, base, key, "env")
 
 
 class RunBudget:
@@ -181,9 +221,16 @@ class ModelClient:
     async def complete(self, system: str, user: str, *, stage: str = "", max_tokens: int = 16000,
                        retries: int = 3) -> ModelReply:
         self.budget.check()
+        if self.cfg.provider != "fake" and not self.cfg.model:
+            raise ModelError("no model name configured: set VDH_MODEL (or VDH_ROUTE_<STAGE>)")
+        cap = int(os.environ.get("VDH_MODEL_MAX_TOKENS", "0") or 0)
+        if cap:
+            max_tokens = min(max_tokens, cap)
         t0 = time.monotonic()
         last: Exception | None = None
-        for attempt in range(retries):
+        attempt = 0
+        while attempt < retries:
+            attempt += 1
             try:
                 if self.cfg.provider == "fake":
                     r = self._fake(system, user, stage)
@@ -194,6 +241,13 @@ class ModelClient:
                 r.seconds = round(time.monotonic() - t0, 3)
                 self.budget.add(r)
                 return r
+            except RateLimited as e:          # free tiers: wait for the window, it does not count as a try
+                last = e
+                if time.monotonic() - t0 > 600:
+                    break
+                log.info("%s rate limited; waiting %.0fs", self.cfg.model, e.wait_s)
+                await asyncio.sleep(e.wait_s)
+                continue
             except (ModelError, httpx.HTTPError, asyncio.TimeoutError) as e:
                 last = e
                 if isinstance(e, ModelError) and "refus" in str(e):
@@ -258,13 +312,15 @@ class ModelClient:
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         async with httpx.AsyncClient(timeout=self.timeout_s) as c:
             r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
-        if r.status_code == 429 or r.status_code >= 500:
+        if r.status_code == 429 or (r.status_code == 413 and "rate" in r.text.lower()):
+            raise RateLimited(f"HTTP {r.status_code}: {r.text[:200]}", _wait_from(r))
+        if r.status_code >= 500:
             raise ModelError(f"HTTP {r.status_code}: {r.text[:200]}")
         if r.status_code >= 400:
             raise ModelError(f"refused request HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()
         try:
-            text = data["choices"][0]["message"]["content"] or ""
+            text = strip_think(data["choices"][0]["message"]["content"] or "")
         except (KeyError, IndexError, TypeError) as e:
             raise ModelError(f"unexpected reply shape: {str(data)[:200]}") from e
         u = data.get("usage") or {}
