@@ -237,6 +237,47 @@ def extract_json(text: str):
         raise
 
 
+def salvage_objects(text: str) -> list[dict]:
+    """Complete top-level objects of a JSON array that was cut off mid-way (a reply that hit
+    its token limit). Scans with a string-aware brace counter and keeps every object that
+    closed and parses; the cut-off tail is dropped."""
+    m = re.search(r"```(?:json)?\s*(.*)", text, re.S)
+    body = (m.group(1) if m else text).split("```")[0]
+    start = body.find("[")
+    if start < 0:
+        return []
+    out, depth, in_str, esc, obj_start = [], 0, False, False, -1
+    for i in range(start + 1, len(body)):
+        ch = body[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            if depth == 0:
+                obj_start = i
+            depth += 1
+        elif ch == "}" and depth > 0:
+            depth -= 1
+            if depth == 0 and obj_start >= 0:
+                try:
+                    o = json.loads(body[obj_start:i + 1])
+                    if isinstance(o, dict):
+                        out.append(o)
+                except ValueError:
+                    pass
+                obj_start = -1
+        elif ch == "]" and depth == 0:
+            break
+    return out
+
+
 def extract_code(text: str) -> str:
     blocks = re.findall(r"```(?:python|py)?\s*\n(.*?)```", text, re.S)
     if blocks:

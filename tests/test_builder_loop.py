@@ -107,6 +107,8 @@ def dirs(tmp_path, monkeypatch):
     monkeypatch.setenv("VDH_REPOS_DIR", str(tmp_path / "repos"))
     monkeypatch.setenv("VDH_EXAMINER_DIR", str(tmp_path / "holdouts"))
     monkeypatch.setenv("VDH_MODEL_PROVIDER", "fake")
+    import harness.builder.loop as loop_mod
+    monkeypatch.setattr(loop_mod, "MIN_HOLDOUTS", len(CASES))
     for k in [k for k in os.environ if k.startswith("SIMHOURS_MODEL")]:
         monkeypatch.delenv(k)
     return tmp_path
@@ -209,6 +211,29 @@ async def test_blip_is_absorbed_and_outage_reaches_the_app():
     with pytest.raises(Exception, match="503"):
         await Ctx(d, outage.call, StateStore(), {}, **opts).read("subs_get", subscription_id="S1")
     assert len(outage.calls) == CHECK_ATTEMPTS
+
+
+def test_cut_off_reply_keeps_the_cases_that_closed():
+    from harness.builder.prompts import salvage_objects
+    whole = "```json\n" + json.dumps(CASES)
+    cut = whole[: whole.rfind('"expect"')]          # third case cut mid-way, no closing fence
+    got = salvage_objects(cut)
+    assert [c["id"] for c in got] == ["C01", "C02"]
+
+
+async def test_no_examiner_checks_means_no_release(dirs):
+    class Empty(Script):
+        def __call__(self, stage, system, user):
+            if stage == "examine":
+                self.prompts.append((stage, user))
+                return '```json\n[{"id": "C01", "title": "cut'          # nothing ever closes
+            return super().__call__(stage, system, user)
+    script = Empty([GOOD])
+    loop = StageLoop("pause-desk-9", "run-9", "order-9", Router(fake=script))
+    res = await loop.build("1.0.0", "pause desk", [], TOOLS)
+    assert not res.passed and "not releasable" in res.gate_note
+    assert [s for s, _ in script.prompts].count("examine") == 2      # asked again for fewer
+    assert "implement" not in [s for s, _ in script.prompts]         # no quota spent building
 
 
 def test_request_over_the_minute_window_is_measured():

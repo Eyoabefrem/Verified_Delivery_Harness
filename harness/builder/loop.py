@@ -32,6 +32,9 @@ from .repo import ProductRepo
 from .routing import Router
 
 log = logging.getLogger("vdh.builder")
+
+# Fewer examiner checks than this and nothing is released (the gate fails closed).
+MIN_HOLDOUTS = int(os.environ.get("VDH_MIN_HOLDOUTS", "6"))
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -134,15 +137,30 @@ class StageLoop:
         t0 = time.time()
         self.on_stage("examine", "examiner writing checks")
         where = holdout_dir(self.pid) / f"v{version}"
-        reply, route = await self._ask("examine", prompts.examine_system(), prompts.examine_user(mold, tools))
-        cases = prompts.extract_json(reply.text)
-        cases = cases if isinstance(cases, list) else cases.get("cases", [])
+        cases: list[dict] = []
+        notes: list[str] = []
+        # A reply cut off at its token limit still holds the cases that closed: keep those,
+        # and if too few survive ask once more for a smaller set.
+        for n in (16, 8):
+            reply, route = await self._ask("examine", prompts.examine_system(), prompts.examine_user(mold, tools, n))
+            try:
+                got = prompts.extract_json(reply.text)
+                got = got if isinstance(got, list) else got.get("cases", [])
+            except ValueError:
+                got = prompts.salvage_objects(reply.text)
+                notes.append(f"reply cut off, kept {len(got)} complete cases")
+            cases += [c for c in got if isinstance(c, dict) and c.get("deliveries")]
+            if len(cases) >= MIN_HOLDOUTS:
+                break
         where.mkdir(parents=True, exist_ok=True)
+        for old in where.glob("*.yaml"):          # a rebuild of the same version starts clean
+            old.unlink()
         for i, c in enumerate(cases):
-            if isinstance(c, dict):
-                c.setdefault("id", f"C{i + 1:02d}")
-                (where / f"{c['id']}.yaml").write_text(yaml.safe_dump(c, sort_keys=False), encoding="utf-8")
-        self._ledger("examine", route, t0, "ok", reply, note=f"{len(cases)} holdout cases (kept outside the repo)")
+            c["id"] = f"C{i + 1:02d}"
+            (where / f"{c['id']}.yaml").write_text(yaml.safe_dump(c, sort_keys=False), encoding="utf-8")
+        self._ledger("examine", route, t0, "ok" if len(cases) >= MIN_HOLDOUTS else "fail", reply,
+                     note=f"{len(cases)} holdout cases (kept outside the repo)"
+                          + ("; " + "; ".join(notes) if notes else ""))
         return where
 
     def _smoke(self, mold: dict) -> list[dict]:
@@ -184,10 +202,10 @@ class StageLoop:
             self._ledger("evaluate", route, t0, "fail", note="smoke: " + "; ".join(feedback)[:300])
             return False, "smoke failed", "\n".join(feedback)
         cases = load_cases(holdouts) if holdouts and holdouts.is_dir() else []
-        if not cases:
-            note = "no holdout cases: released on static + smoke checks only"
-            self._ledger("evaluate", route, t0, "pass", note=note)
-            return True, note, "\n".join(feedback)
+        if len(cases) < MIN_HOLDOUTS:             # fail closed: no examiner, no release
+            note = f"only {len(cases)} holdout cases (need {MIN_HOLDOUTS}): not releasable"
+            self._ledger("evaluate", route, t0, "fail", note=note)
+            return False, note, "\n".join(feedback)
         results = await run_all(cases, app_path, version)
         self._report(version, results)
         seen = public(results)
@@ -257,10 +275,16 @@ class StageLoop:
                 holdouts = await self.examine(version, mold, tools)
             except (BudgetExceeded, Killed):
                 raise
-            except Exception as e:  # noqa: BLE001  no examiner -> weaker gate, said in the note
+            except Exception as e:  # noqa: BLE001  no examiner -> nothing can be released
                 log.warning("examiner failed: %s", e)
                 holdouts = None
-            res = await self.implement(issue, version, mold, plan, tools, holdouts)
+            n_cases = len(load_cases(holdouts)) if holdouts and holdouts.is_dir() else 0
+            if n_cases < MIN_HOLDOUTS:
+                note = f"examiner gave {n_cases} checks (need {MIN_HOLDOUTS}): not built, not releasable"
+                log.warning("%s v%s %s", self.pid, version, note)
+                res = BuildResult(version, False, None, self.repo.head(), note, mold, issue, 0, self.spent)
+            else:
+                res = await self.implement(issue, version, mold, plan, tools, holdouts)
         except (BudgetExceeded, Killed, ModelError) as e:
             self.repo.close_issue(issue, f"stopped: {e}")
             self.repo.commit(f"#{issue} stop: {e}", self.run_id, self.order_id)

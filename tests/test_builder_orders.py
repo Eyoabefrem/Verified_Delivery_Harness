@@ -59,7 +59,7 @@ def script_for(codes):
         if stage == "plan":
             return "```json\n" + json.dumps(PLAN) + "\n```"
         if stage == "examine":
-            return "```json\n" + json.dumps(CASES if "min_months\": 3" in user else []) + "\n```"
+            return "```json\n" + json.dumps(CASES) + "\n```"     # all three hold for min 3 and min 2
         return "```python\n" + codes.pop(0) + "```"
     return f
 
