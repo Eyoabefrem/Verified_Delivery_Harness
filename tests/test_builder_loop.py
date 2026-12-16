@@ -270,6 +270,19 @@ async def test_prompt_too_large_falls_back_to_lean(dirs):
     assert sent and "PLAN:" not in sent[-1] and "MOLD:" in sent[-1]
 
 
+async def test_change_cli_finds_the_release_and_reruns_old_checks(dirs, tmp_path):
+    from harness.builder.__main__ import next_minor, old_checks_on_new_app, released_versions
+    loop = StageLoop("pause-desk-6", "run-6", "order-6", Router(fake=Script([GOOD])))
+    res = await loop.build("1.0.0", "pause desk", [], TOOLS)
+    assert res.passed and released_versions(loop.repo.path) == ["1.0.0"]
+    assert next_minor("1.0.0") == "1.1.0" and next_minor("1.9.0") == "1.10.0"
+    assert (loop.repo.path / "mold" / "mold.v1.0.0.yaml").exists()
+    bad = tmp_path / "bad.py"
+    bad.write_text(BAD, encoding="utf-8")
+    view = await old_checks_on_new_app("pause-desk-6", "1.0.0", bad, "1.1.0")
+    assert view["checks"] == len(CASES) and view["passed"] < len(CASES) and "failed_on" in view
+
+
 def test_cut_off_reply_keeps_the_cases_that_closed():
     from harness.builder.prompts import salvage_objects
     whole = "```json\n" + json.dumps(CASES)

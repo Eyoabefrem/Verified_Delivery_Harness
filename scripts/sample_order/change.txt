@@ -1,0 +1,9 @@
+Change from Pine Ridge, effective now:
+
+1. Customers with at least two paid months may pause (it was three).
+2. A pause request may now carry months_requested (1 or 2). Grant a two-month pause only to
+   customers with at least six paid months; anyone else who asks for two gets one month.
+   A request without months_requested is a one-month pause, as before.
+
+Everything else stays as it is: newer customers still go to our team, and a request
+repeated under a new id must still never pause twice.
