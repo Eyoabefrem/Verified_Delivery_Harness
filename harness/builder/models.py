@@ -22,7 +22,7 @@ import logging
 import os
 import re
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -59,6 +59,10 @@ class RateLimited(ModelError):
     def __init__(self, msg: str, wait_s: float):
         super().__init__(msg)
         self.wait_s = wait_s
+
+
+class Unavailable(ModelError):
+    """The provider is down or overloaded (5xx): wait it out, then try the fallback model."""
 
 
 class TooLarge(ModelError):
@@ -227,11 +231,12 @@ class ModelClient:
     """complete(system, user) -> ModelReply, for one configured model service."""
 
     def __init__(self, cfg: ModelConfig, budget: RunBudget | None = None,
-                 fake: Callable[[str, str, str], str] | None = None, timeout_s: float = 300):
+                 fake: Callable[[str, str, str], str] | None = None, timeout_s: float | None = None):
         self.cfg = cfg
         self.budget = budget or RunBudget()
         self.fake = fake
-        self.timeout_s = timeout_s
+        # one request; a healthy model answers a build stage well inside this
+        self.timeout_s = timeout_s or float(os.environ.get("VDH_MODEL_TIMEOUT_S", "180"))
 
     async def complete(self, system: str, user: str, *, stage: str = "", max_tokens: int = 16000,
                        retries: int = 3) -> ModelReply:
@@ -244,6 +249,8 @@ class ModelClient:
         t0 = time.monotonic()
         last: Exception | None = None
         attempt = 0
+        outage_s = float(os.environ.get("VDH_MODEL_OUTAGE_S", "240"))
+        down_since, outage_tries, fell_back = 0.0, 0, False
         while attempt < retries:
             attempt += 1
             try:
@@ -266,6 +273,25 @@ class ModelClient:
                 log.info("%s request too large; max_tokens %d -> %d", self.cfg.model, max_tokens, smaller)
                 max_tokens = smaller
                 continue
+            except Unavailable as e:          # overload spikes last minutes: wait, then fall back once
+                last = e
+                down_since = down_since or time.monotonic()
+                if time.monotonic() - down_since < outage_s:
+                    wait = min(60.0, 5.0 * 2 ** outage_tries)
+                    outage_tries += 1
+                    log.info("%s unavailable; waiting %.0fs (%s)", self.cfg.model, wait, str(e)[:60])
+                    await asyncio.sleep(wait)
+                    attempt -= 1              # an outage is not the request's fault
+                    continue
+                fb = os.environ.get("VDH_MODEL_FALLBACK", "")
+                if fb and fb != self.cfg.model and not fell_back:
+                    log.warning("%s down for %.0fs; falling back to %s", self.cfg.model,
+                                time.monotonic() - down_since, fb)
+                    self.cfg = replace(self.cfg, model=fb)
+                    fell_back, down_since, outage_tries = True, 0.0, 0
+                    attempt -= 1
+                    continue
+                break
             except RateLimited as e:          # free tiers: wait for the window, it does not count as a try
                 last = e
                 if time.monotonic() - t0 > 600:
@@ -337,15 +363,18 @@ class ModelClient:
         url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         body = {"model": self.cfg.model, "max_tokens": max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
-        async with httpx.AsyncClient(timeout=self.timeout_s) as c:
-            r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_s) as c:
+                r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
+        except httpx.TimeoutException as e:   # an overloaded model often just stops answering
+            raise Unavailable(f"no answer within {self.timeout_s:.0f}s ({type(e).__name__})") from e
         over = _over_limit(r.text) if r.status_code in (413, 429) else 0
         if over:                          # bigger than the whole per-minute window: waiting never helps
             raise TooLarge(f"HTTP {r.status_code}: request {over} tokens over the per-minute limit", over)
         if r.status_code == 429 or (r.status_code == 413 and "rate" in r.text.lower()):
             raise RateLimited(f"HTTP {r.status_code}: {r.text[:200]}", _wait_from(r))
         if r.status_code >= 500:
-            raise ModelError(f"HTTP {r.status_code}: {r.text[:200]}")
+            raise Unavailable(f"HTTP {r.status_code}: {r.text[:200]}")
         if r.status_code >= 400:
             raise ModelError(f"refused request HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()

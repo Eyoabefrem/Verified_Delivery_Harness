@@ -283,6 +283,22 @@ async def test_change_cli_finds_the_release_and_reruns_old_checks(dirs, tmp_path
     assert view["checks"] == len(CASES) and view["passed"] < len(CASES) and "failed_on" in view
 
 
+async def test_outage_is_waited_out_then_falls_back(monkeypatch):
+    from harness.builder.models import ModelClient, ModelConfig, Unavailable
+    monkeypatch.setenv("VDH_MODEL_OUTAGE_S", "0")             # no waiting in the test
+    monkeypatch.setenv("VDH_MODEL_FALLBACK", "backup-model")
+    seen = []
+
+    def script(stage, system, user):
+        seen.append(client.cfg.model)
+        if client.cfg.model == "main-model":
+            raise Unavailable("HTTP 503: high demand")
+        return "ok"
+    client = ModelClient(ModelConfig("fake", "main-model"), fake=script)
+    r = await client.complete("s", "u", stage="plan")
+    assert r.text == "ok" and r.model == "backup-model" and seen == ["main-model", "backup-model"]
+
+
 def test_cut_off_reply_keeps_the_cases_that_closed():
     from harness.builder.prompts import salvage_objects
     whole = "```json\n" + json.dumps(CASES)
