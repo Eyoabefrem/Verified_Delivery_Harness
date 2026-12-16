@@ -48,6 +48,16 @@ class BuildResult:
     cost_usd: float = 0.0
 
 
+LEGEND = """What the names mean:
+- statuses: a delivery was answered with a different status than the rules require
+- calls.<tool>: a call the rules require did not happen, or happened a different number of times
+  (often: the code stopped early, read a field under the wrong name, or acted twice)
+- no_calls.<tool>: the code called a tool the rules forbid in that situation
+- idempotency_key: a change was made without a key (only ctx.act adds one)
+- crash / load / health: the module raised, or could not be loaded
+If almost every check fails on the same names, look for one early-exit path that every delivery takes."""
+
+
 def holdout_dir(product_id: str) -> Path:
     base = Path(os.environ.get("VDH_EXAMINER_DIR", ROOT.parent / "vdh-holdouts" / "generated"))
     return base / product_id
@@ -155,7 +165,8 @@ class StageLoop:
         problems = check_source(src)
         if problems:
             self._ledger("evaluate", route, t0, "fail", note="static: " + "; ".join(problems)[:300])
-            return False, "static check failed", "Static check:\n- " + "\n- ".join(problems)
+            return False, "static check failed", ("Static check (the module was not run):\n- " + "\n- ".join(problems)
+                    + "\nUse isinstance() and dict.get() instead of getattr/hasattr; str(e) for exceptions.")
         feedback: list[str] = []
         smoke = await run_all(self._smoke(mold), app_path, version)
         blocking = False
@@ -183,11 +194,18 @@ class StageLoop:
         passed = sum(r["passed"] for r in seen)
         rate = passed / len(seen)
         note = f"holdout gate {passed}/{len(seen)}"
+        counts: dict[str, int] = {}
         for r in seen:
             if not r["passed"]:
                 feedback.append(f"check {r['id']} failed on: {', '.join(r['failed'])}")
+                for f in r["failed"]:
+                    counts[f] = counts.get(f, 0) + 1
+        if counts:
+            feedback.insert(0, "Failures by kind (how many checks): " + ", ".join(
+                f"{k} x{v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) + "\n" + LEGEND)
         ok = rate >= self.gate_min
-        self._ledger("evaluate", route, t0, "pass" if ok else "fail", note=note)
+        self._ledger("evaluate", route, t0, "pass" if ok else "fail",
+                     note=note + ("; " + ", ".join(f"{k} x{v}" for k, v in counts.items()) if counts else ""))
         return ok, note, "\n".join(feedback)
 
     def _report(self, version: str, results: list[dict]) -> None:

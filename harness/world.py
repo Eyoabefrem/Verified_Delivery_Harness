@@ -43,7 +43,13 @@ class World:
             async with ClientSession(r, w) as s:
                 await s.initialize()
                 res = await s.list_tools()
-        return {t.name: (t.inputSchema or {}) for t in res.tools}
+        out = {}
+        for t in res.tools:
+            schema = dict(t.inputSchema or {})
+            if getattr(t, "outputSchema", None):
+                schema["x-output"] = t.outputSchema       # result shape, for the builder's mold
+            out[t.name] = schema
+        return out
 
     async def view(self) -> Any:
         return await self.call("view")

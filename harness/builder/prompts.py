@@ -19,7 +19,9 @@ Write ONE Python module. It must define:
 
 The module reaches the client's systems only through ctx:
     ctx.kind                 delivery kind, e.g. "ticket.created"
-    ctx.payload              the delivery's payload (dict)
+    ctx.request_id           the delivery's request id (NOT inside the payload; it changes when an item
+                             is re-sent, so never key outcomes or actions by it)
+    ctx.payload              the delivery's payload (dict): only the business fields the mold lists
     ctx.now                  timezone-aware datetime of the scenario's virtual time; ALL date rules use it
     ctx.config               CONFIG
     await ctx.read(tool, **args)        call a tool that only reads; transient errors are retried for you
@@ -32,6 +34,14 @@ The module reaches the client's systems only through ctx:
     ctx.log(msg)
 
 Rules for the code:
+- Read payload fields and tool results with .get() and defaults; a missing field is a reason to hand the
+  item to a person, never a crash. Never require request_id or idempotency keys in the payload.
+- Response field names are exactly those in the mold's `data` section. Do not invent others.
+- Do not write retry loops: ctx.read/ctx.act already retry transient errors for up to two minutes. An
+  exception that reaches your code is final: hand the item to a person (with its own key) and return
+  "deferred".
+- No getattr/hasattr on objects: results are plain dicts/lists, use isinstance() and .get(); for an
+  exception use str(e).
 - Allowed imports only: datetime, decimal, re, math, json, typing, dataclasses, enum, collections,
   itertools, functools, zoneinfo, asyncio, string. No open/eval/exec/getattr, no dunder attributes.
 - Decisions (dates, amounts, limits, who gets what) are plain deterministic code. Use Decimal for money
@@ -68,6 +78,8 @@ MOLD_SHAPE = """{
   "rules": [{"id": "R1", "text": "precise, testable statement", "source": "persona_id: short quote | request | default"}],
   "config": {"name": "value used by the rules, e.g. approval_limit_cents: 25000"},
   "services": [{"tool": "exact tool name", "reads_or_changes": "reads|changes", "use": "when the app calls it"}],
+  "data": {"tool name": {"returns": {"field": "type and meaning"}, "source": "schema|answered|default"}},
+  "payloads": {"delivery kind": {"field": "type and meaning"}},
   "hand_to_person": ["condition -> how (tool) and with what status"],
   "decisions": [{"id": "D1", "question": "...", "decision": "...", "source": "answered|default", "why": "..."}],
   "examples": [{"id": "E1", "situation": "...", "expected": "calls and status", "rules": ["R1"]}],
@@ -89,6 +101,11 @@ def analyse_user(request_text: str, qa: list[dict], tools: dict[str, dict], prio
         parts.append(f"<data>\nCHANGE ORDER FROM THE CLIENT:\n{change_text}\n</data>\n"
                      "Write the full new mold with the change applied. Mark changed rules with "
                      "\"changed\": true.")
+    parts.append("`data` is the contract the app and its checks share: for every tool the app reads, the "
+                 "exact fields of its result. Take them from the tool's output schema when one is given; "
+                 "otherwise from what people said; otherwise choose plain snake_case names and mark source: "
+                 "default. `payloads` lists the business fields of each delivery kind (never request_id or "
+                 "idempotency keys: the harness carries those).")
     parts.append("Write the mold in exactly this shape:\n" + MOLD_SHAPE)
     return "\n\n".join(parts)
 
@@ -154,7 +171,9 @@ CASE_SHAPE = """[{
 
 def examine_user(mold: dict, tools: dict[str, dict], n: int = 16) -> str:
     return ("RULES (the mold):\n" + json.dumps(mold, indent=1) + "\n\nTOOLS:\n" + _tools_brief(tools, full=True)
-            + f"\n\nWrite {n} cases. A call matches when every arg you list equals the call's arg (numbers "
+            + f"\n\nWrite {n} cases. Payloads use exactly the fields in the mold's `payloads`; fixture "
+            "responses use exactly the fields in the mold's `data` (the app is built from the same mold). "
+            "A call matches when every arg you list equals the call's arg (numbers "
             "within 0.005), so list only the args the rules decide (amounts, ids, status). Use the tools' "
             "own argument names and units. Give every read tool a fixture response the app needs. "
             "`times` counts distinct changes (a repeat with the same idempotency key is one). "
@@ -173,7 +192,9 @@ def _tools_brief(tools: dict[str, dict], full: bool = False) -> str:
                 f" ({v['description'][:80]})" if v.get("description") else "") for k, v in props.items())
         else:
             args = ", ".join(props)
-        out.append(f"- {name}({args})")
+        ret = (schema or {}).get("x-output") or {}
+        rprops = ret.get("properties") if isinstance(ret, dict) else None
+        out.append(f"- {name}({args})" + (f" -> {{{', '.join(rprops)}}}" if rprops else ""))
     return "\n".join(out)
 
 
