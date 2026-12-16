@@ -27,7 +27,7 @@ from products._runtime import check_source
 
 from . import prompts
 from .cases import load_cases, public, run_all
-from .models import BudgetExceeded, Killed, ModelReply
+from .models import BudgetExceeded, Killed, ModelError, ModelReply
 from .repo import ProductRepo
 from .routing import Router
 
@@ -221,8 +221,15 @@ class StageLoop:
         for attempt in range(1, self.max_attempts + 1):
             t0 = time.time()
             self.on_stage("implement", f"attempt {attempt}")
-            reply, route = await self._ask("implement", prompts.implement_system(),
-                                           prompts.implement_user(mold, plan, tools, feedback, code))
+            try:
+                reply, route = await self._ask("implement", prompts.implement_system(),
+                                               prompts.implement_user(mold, plan, tools, feedback, code))
+            except ModelError as e:
+                if best is None:
+                    raise
+                log.warning("%s v%s attempt %d: model failed (%s); keeping attempt %d's verdict",
+                            self.pid, version, attempt, e, attempt - 1)
+                break
             code = prompts.extract_code(reply.text)
             path = self.repo.write(rel, code)
             sha = self.repo.commit(f"#{issue} implement: app v{version} attempt {attempt}", self.run_id, self.order_id)
@@ -254,7 +261,7 @@ class StageLoop:
                 log.warning("examiner failed: %s", e)
                 holdouts = None
             res = await self.implement(issue, version, mold, plan, tools, holdouts)
-        except (BudgetExceeded, Killed) as e:
+        except (BudgetExceeded, Killed, ModelError) as e:
             self.repo.close_issue(issue, f"stopped: {e}")
             self.repo.commit(f"#{issue} stop: {e}", self.run_id, self.order_id)
             return BuildResult(version, False, None, self.repo.head(), f"stopped: {e}", {}, issue, 0, self.spent)

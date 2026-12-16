@@ -116,7 +116,11 @@ def analyse_user(request_text: str, qa: list[dict], tools: dict[str, dict], prio
                  "Every number, threshold, reason code or wording nobody stated (in the request or the "
                  "answers) is your choice: list it in `decisions` with source: default and why, and put "
                  "its value in `config`. A rule that rests on such a choice names the decision (e.g. "
-                 "\"(D2)\").")
+                 "\"(D2)\").\n"
+                 "A request re-sent under a new request id (same business ids) is answered from the app's "
+                 "memory: the same outcome as the first time and no new change. Never write a rule that "
+                 "treats such a re-send as a new situation (for example a hand-off because the first "
+                 "delivery already made the change).")
     parts.append("Write the mold in exactly this shape:\n" + MOLD_SHAPE)
     return "\n\n".join(parts)
 
@@ -194,7 +198,10 @@ def examine_user(mold: dict, tools: dict[str, dict], n: int = 16) -> str:
             f"(the call succeeds; expect the normal outcome), and n of {CHECK_ATTEMPTS} or more (use 99) "
             "is a lasting outage: the app must hand the item to a person and defer, and must not make the "
             "change. Test only what the mold's rules and decisions say; never invent a limit they do not "
-            "state. "
+            "state. A re-send (second delivery, new request_id, same business ids) expects the SAME "
+            "status as the first and the change exactly once (`times: 1`); fixtures do not update "
+            "after a change. Never put `times` on a read tool: the app may answer a re-send from memory "
+            "without reading; list a read only when the app must read it, without `times`. "
             "Shape:\n" + CASE_SHAPE)
 
 

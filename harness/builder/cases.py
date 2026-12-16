@@ -75,6 +75,7 @@ class FixtureWorld:
         self.read_tools = set(spec.get("read_tools") or [])
         self.calls: list[dict] = []          # every call that reached the world
         self.effects: list[dict] = []        # changes, one per idempotency key
+        self.reads: list[dict] = []          # reads that answered (failed 503 tries are the runtime's)
         self.violations: list[str] = []
         self._idem: dict[tuple[str, str], Any] = {}
 
@@ -104,6 +105,8 @@ class FixtureWorld:
             self.effects.append({"tool": tool, "args": args})
             if key:
                 self._idem[(tool, key)] = resp
+        else:
+            self.reads.append({"tool": tool, "args": args})
         return resp
 
 
@@ -147,7 +150,7 @@ async def run_case(case: dict, app_path: Path, version: str = "candidate") -> di
     if want_status and [str(s) for s in want_status] != statuses[:len(want_status)]:
         failures.append("statuses")
     for c in exp.get("calls") or []:
-        n = sum(1 for e in world.effects + [x for x in world.calls if world._is_read(x["tool"])]
+        n = sum(1 for e in world.effects + world.reads
                 if e["tool"] == c["tool"] and _matches(c.get("args"), e["args"]))
         times = c.get("times")
         if (times is None and n == 0) or (times is not None and n != int(times)):

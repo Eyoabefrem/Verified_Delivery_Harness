@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -58,6 +59,20 @@ class RateLimited(ModelError):
     def __init__(self, msg: str, wait_s: float):
         super().__init__(msg)
         self.wait_s = wait_s
+
+
+class TooLarge(ModelError):
+    """The request alone exceeds the provider's tokens-per-minute window."""
+
+    def __init__(self, msg: str, over: int):
+        super().__init__(msg)
+        self.over = over
+
+
+def _over_limit(text: str) -> int:
+    """Groq-style 'Limit 8000, Requested 9175' -> 1175; 0 when it fits or is not stated."""
+    m = re.search(r"Limit\s+(\d+),\s*Requested\s+(\d+)", text or "")
+    return max(0, int(m.group(2)) - int(m.group(1))) if m else 0
 
 
 def _wait_from(r: httpx.Response) -> float:
@@ -241,6 +256,14 @@ class ModelClient:
                 r.seconds = round(time.monotonic() - t0, 3)
                 self.budget.add(r)
                 return r
+            except TooLarge as e:             # input + max_tokens above the window: ask for less output
+                last = e
+                smaller = max_tokens - e.over - 300
+                if smaller < 1024:
+                    break
+                log.info("%s request too large; max_tokens %d -> %d", self.cfg.model, max_tokens, smaller)
+                max_tokens = smaller
+                continue
             except RateLimited as e:          # free tiers: wait for the window, it does not count as a try
                 last = e
                 if time.monotonic() - t0 > 600:
@@ -312,6 +335,9 @@ class ModelClient:
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
         async with httpx.AsyncClient(timeout=self.timeout_s) as c:
             r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
+        over = _over_limit(r.text) if r.status_code in (413, 429) else 0
+        if over:                          # bigger than the whole per-minute window: waiting never helps
+            raise TooLarge(f"HTTP {r.status_code}: request {over} tokens over the per-minute limit", over)
         if r.status_code == 429 or (r.status_code == 413 and "rate" in r.text.lower()):
             raise RateLimited(f"HTTP {r.status_code}: {r.text[:200]}", _wait_from(r))
         if r.status_code >= 500:

@@ -211,6 +211,13 @@ async def test_blip_is_absorbed_and_outage_reaches_the_app():
     assert len(outage.calls) == CHECK_ATTEMPTS
 
 
+def test_request_over_the_minute_window_is_measured():
+    from harness.builder.models import _over_limit
+    msg = "Request too large ... tokens per minute (TPM): Limit 8000, Requested 9175, please reduce"
+    assert _over_limit(msg) == 1175
+    assert _over_limit("Limit 8000, Requested 7000") == 0 and _over_limit("slow down") == 0
+
+
 def test_routing_gives_the_examiner_another_model(monkeypatch):
     monkeypatch.setenv("VDH_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
