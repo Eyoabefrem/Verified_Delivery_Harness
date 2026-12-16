@@ -8,7 +8,8 @@ A case (YAML or JSON) is written from the client's rules, never from code:
     world:
       responses:                       # tool -> list of {match: {...}, response: ...}
         orders_get: [{match: {order_id: O-9}, response: {order_id: O-9, total: 412}}]
-      fail: {helpdesk_reply: 2}        # transient 503s before the call succeeds
+      fail: {helpdesk_reply: 2}        # first n calls get a 503; n < CHECK_ATTEMPTS is absorbed
+                                       # by the runtime, n >= it (e.g. 99) is a lasting outage
       read_tools: [orders_get]         # optional; otherwise guessed from the name
     deliveries:
       - {kind: ticket.created, request_id: r1, virtual_now: "2026-12-18T10:00:00Z", payload: {...}}
@@ -31,7 +32,7 @@ from typing import Any
 
 import yaml
 
-from products._runtime import GeneratedApp, StateStore, is_read_tool
+from products._runtime import CHECK_ATTEMPTS, GeneratedApp, StateStore, is_read_tool
 
 from ..channel import Channel
 from ..router import Router
@@ -123,7 +124,8 @@ async def run_case(case: dict, app_path: Path, version: str = "candidate") -> di
     router = Router()
     pid = "check-product"
     app = GeneratedApp.from_file(version, app_path, world.call, StateStore(store, pid),
-                                 retry_window_s=5, base_delay=0.0, max_delay=0.0)
+                                 retry_window_s=5, base_delay=0.0, max_delay=0.0,
+                                 max_attempts=CHECK_ATTEMPTS)
     await router.stage(pid, app)
     failures: list[str] = []
     errors: list[str] = []

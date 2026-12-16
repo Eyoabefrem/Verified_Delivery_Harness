@@ -47,6 +47,10 @@ FORBIDDEN_CALLS = {
     "input", "breakpoint", "exit", "quit", "setattr", "delattr", "getattr",
 }
 STATUSES = {"handled", "deferred", "rejected"}
+
+# Builder checks run the runtime with this many tries per call, so a fixture's
+# `fail: n` below it is a blip and at or above it a lasting outage.
+CHECK_ATTEMPTS = 4
 READ_VERBS = ("get", "list", "find", "search", "view", "lookup", "read", "query", "check", "count")
 
 
@@ -128,7 +132,8 @@ def _transient(e: BaseException) -> bool:
 class Ctx:
     def __init__(self, delivery: dict, call: Callable[[str, dict], Awaitable[Any]], state: StateStore,
                  config: dict, schemas: dict[str, dict] | None = None,
-                 retry_window_s: float = 150.0, base_delay: float = 0.3, max_delay: float = 8.0):
+                 retry_window_s: float = 150.0, base_delay: float = 0.3, max_delay: float = 8.0,
+                 max_attempts: int | None = None):
         self.delivery = delivery
         self.kind = delivery.get("kind", "")
         self.payload = delivery.get("payload") or {}
@@ -139,6 +144,7 @@ class Ctx:
         self._state = state
         self._locks: dict[str, asyncio.Lock] = {}
         self.retry_window_s, self.base_delay, self.max_delay = retry_window_s, base_delay, max_delay
+        self.max_attempts = max_attempts      # checks fix it so "lasting outage" means one thing
         self.logs: list[str] = []
         self.now = _parse_time(delivery.get("virtual_now"))
 
@@ -152,6 +158,8 @@ class Ctx:
                 return await self._call(tool, args)
             except Exception as e:  # noqa: BLE001
                 if not _transient(e) or time.monotonic() - start > self.retry_window_s:
+                    raise
+                if self.max_attempts is not None and attempt + 1 >= self.max_attempts:
                     raise
                 await asyncio.sleep(min(self.max_delay, self.base_delay * 2 ** attempt))
                 attempt += 1

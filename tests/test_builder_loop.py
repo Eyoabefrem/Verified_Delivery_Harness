@@ -199,6 +199,18 @@ async def test_expected_calls_ignore_keys_the_runtime_makes(dirs, tmp_path):
     assert r["passed"], r["failed"]
 
 
+async def test_blip_is_absorbed_and_outage_reaches_the_app():
+    from products._runtime import CHECK_ATTEMPTS
+    d = {"kind": "x", "payload": {}, "virtual_now": "2026-12-18T10:00:00Z"}
+    opts = dict(retry_window_s=5, base_delay=0.0, max_delay=0.0, max_attempts=CHECK_ATTEMPTS)
+    blip = FixtureWorld({"fail": {"subs_get": CHECK_ATTEMPTS - 1}})
+    assert await Ctx(d, blip.call, StateStore(), {}, **opts).read("subs_get", subscription_id="S1") == {"ok": True}
+    outage = FixtureWorld({"fail": {"subs_get": 99}})
+    with pytest.raises(Exception, match="503"):
+        await Ctx(d, outage.call, StateStore(), {}, **opts).read("subs_get", subscription_id="S1")
+    assert len(outage.calls) == CHECK_ATTEMPTS
+
+
 def test_routing_gives_the_examiner_another_model(monkeypatch):
     monkeypatch.setenv("VDH_MODEL_PROVIDER", "anthropic")
     monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
