@@ -12,7 +12,7 @@
 # SIMHOURS_MODEL_OPENAI_BASE_URL / SIMHOURS_MODEL_API_KEY (model calls), SIMHOURS_BUDGET_USD (the run's
 # cap, 10% kept in reserve), SIMHOURS_GIT_REMOTE (each product pushed to branch products/<id>) and
 # SIMHOURS_WORKDIR (database, product repos, logs; /app/data when unset).
-FROM --platform=linux/amd64 python:3.12-slim
+FROM python:3.12-slim
 
 RUN apt-get update \
  && apt-get install -y --no-install-recommends git ca-certificates \
