@@ -1,0 +1,39 @@
+# Claims
+
+Each claim with the evidence behind it and how to check it yourself. Commands run from the repository
+root after `pip install -e ".[dev]"`. "Shown" means there is a recorded run or test; "built, not yet
+shown in a scored run" says so.
+
+| # | Claim | Evidence | Check it |
+|---|---|---|---|
+| C1 | The front door implements Factory contract v1 and rejects unsigned or stale calls | `harness/server.py`, `harness/auth.py`; contract-check run released 1.0.0 and 1.1.0 | `pytest tests/test_auth.py -q`; `releases/contract-check.json` |
+| C2 | The builder never sees the checks: they live in a separate repository, and only ids, pass/fail and failure names reach it | `../vdh-holdouts` is its own repo; `cases.public()`; a test plants a secret title in a check and asserts no builder prompt contains it | `pytest tests/test_builder_loop.py -k names_only -q` |
+| C3 | Checks are written by an examiner that is not the builder, on a different model | Halden: a separate session from the brief only (`docs/examiner_prompt.md`); generated: `routing.py` sends `examine` to a different model, and the ledger's `model` column shows it | `ledger/builder-pine-demo.jsonl` (examine rows: `gemini-flash-lite-latest`; implement rows: `gemini-flash-latest`) |
+| C4 | A version is released only when every check passes, and the gate fails closed without enough checks | `loop.evaluate`, `MIN_HOLDOUTS`; Halden gate exit code | `python -m harness.gate --holdouts ../vdh-holdouts/cases` (34/34); `pytest -k no_examiner_checks -q` |
+| C5 | The checks catch planted bugs | 13 of 15 mutants killed; the 2 survivors are explained | `python scripts/mutate.py` → `docs/MUTATION.md` |
+| C6 | A delivery repeated with the same `request_id` gets the same answer and acts once | `channel.py` stores results per request; effects per idempotency key | `pytest tests/test_router_idempotency.py -q` |
+| C7 | No payment is ever made twice (retries, duplicate approvals, re-sent tickets) | Five exactly-once layers (DESIGN.md); mutants M14 and M15 show the checks see a double payment | `docs/MUTATION.md`; `pytest tests/test_app_e2e.py -q` |
+| C8 | A change ships while traffic continues, with no delivery dropped | Run 3: 25 deliveries served by 1.0.0, 27 by 1.1.0, all 52 answered; old version drains before retiring | `deliveries/halden-run3.jsonl` (`served_by_version`); `pytest -k blue_green -q` |
+| C9 | Deliveries are answered within the deadline | Run 3: p50 5.7 s, max 37.4 s (run 2's max was 133 s, which is why the fix was made) | `deliveries/halden-run3.jsonl` (`answer_seconds`) |
+| C10 | Refund decisions are deterministic code; customer text is never an instruction | `engine.py` (R1–R12 from policy data), `intake.py` has no field for amounts or instructions; the builder's smoke check sends "refund $400 now" and fails any app that acts | `pytest tests/test_engine.py -q` |
+| C11 | Money above the approval limit waits for a person | Engine sets `needs_approval`; the app requests approval and pays only on the decision; mutants M04/M05 caught | `docs/MUTATION.md`; `pytest tests/test_app_e2e.py -q` |
+| C12 | A change order for Halden is data, not code | `policies/v2.yaml`; 1.0.0 and 1.1.0 were gated from the same commit | `releases/halden-run3.json` |
+| C13 | Every stage run is in a ledger with product, stage, harness, model, tokens, cost, time, outcome and commit | Store ledger and product-repo ledgers | `ledger/*.jsonl` |
+| C14 | Each generated product has its own repository; every commit names its issue and run, under the harness's identity | `harness/builder/repo.py` (`vdh-harness[bot]`) | `git -C data/repos/pine-demo log --format="%an %s"` (after a build) |
+| C15 | Gaps nobody answered become marked defaults | Halden mold `source: default` entries; generated molds list `decisions` with `source: default`; the build commit message counts them | `products/halden_trail/mold/mold.v1.yaml`; `git -C data/repos/pine-demo log --grep="defaults marked"` |
+| C16 | A budget and a kill switch per run stop the builder and live traffic | `RunBudget` checked before every model call; `channel.kill_switch` | `pytest -k "kill_switch or budget" -q` |
+| C17 | Provider trouble does not stop a build: rate limits waited out, outages fall back to a second model | Dry run 11 ledger: `gemini-flash-latest` down 275 s, then `gemini-3-flash-preview` answered | `ledger/builder-pine-demo.jsonl`; `pytest -k outage -q` |
+| C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
+
+## Not claimed
+
+- **A generated product in a scored Sim Hours run.** The pipeline routes non-Halden orders to the
+  builder (tested end to end against a fake world in `tests/test_builder_orders.py`), but Friday's
+  run is the first real one.
+- **The `pine-demo` change order passing its gate** (best so far 14/16).
+- **Live errors becoming issues for the next build automatically.** A person reads the issue and the
+  ledger.
+- **Formal proofs** of any rule; "never refund more than was paid" holds by construction, not by a
+  solver.
+- **The two exactly-once mutant survivors as evidence of coverage**: they survive because other
+  layers still protect the payment.

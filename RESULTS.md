@@ -1,0 +1,77 @@
+# Results
+
+What happened when the harness ran, including what went wrong. Numbers come from the exported
+evidence in this repository (`deliveries/`, `ledger/`, `releases/`, `docs/MUTATION.md`) and from the
+Sim Hours scores; the commands to reproduce each are in CLAIMS.md.
+
+## Halden Trail in Sim Hours
+
+| Run | Score | Deliveries | Served by 1.0.0 / 1.1.0 | Answer time p50 / max | Notes |
+|---|---|---|---|---|---|
+| 1 | 48 | – | – | – | Spoiled run; not used |
+| 2 | 83 | 52 (44 handled, 8 deferred) | 24 / 28 | 14.3 s / **133.1 s** | Slowest answer far over the deadline; debrief misses fixed before run 3 |
+| **3 (submitted interim)** | **98** | 52 (46 handled, 6 deferred) | 25 / 27 | **5.7 s / 37.4 s** | Change order switched live mid-shift; no delivery dropped |
+
+- **Change while live:** in run 3, deliveries before the switch were served by 1.0.0 and after it by
+  1.1.0 (`served_by_version` on every row of `deliveries/halden-run3.jsonl`); the old version drained
+  and retired.
+- **Gate:** every Halden release passed 34/34 holdout checks; the same checks run today
+  (`python -m harness.gate`).
+- **Discovery:** run 3 asked 54 questions (`conversations/halden-run3.halden-order-1.json`), up from
+  16 in run 2.
+- **Run 3's misses** (from the Sim Hours debrief): a help-desk outage outlasted our retry window on
+  one ticket (TK-122), and duplicate approvals were not asked about in discovery. Both are fixed in
+  `ce6efa0` (outage retries up to 150 s; a discovery question about duplicates) but have not been
+  through a scored run.
+
+## Are the checks strong? Mutation testing
+
+`python scripts/mutate.py` plants one bug at a time in the refund desk and runs the real gate:
+**13 of 15 planted bugs caught** ([docs/MUTATION.md](docs/MUTATION.md)). Every policy rule
+mutated (R1 window and boundary, R4 final sale, R5 label fee, R7 deduction, R10 limit and its
+boundary, R11 disputes and abuse limit, R12 kit proration, money rounding) fails at least one check;
+the label fee is covered most (15 checks), the dispute rule least (1 check).
+
+The two survivors are not weak checks: they remove only the lowest of five exactly-once layers, and
+the layers above still stop any double payment. Removing those layers as well (M14, M15) is caught.
+Where coverage is thinnest — single checks for disputes, the abuse limit, rounding and the R7
+deduction — is where we would ask the examiner for more cases next.
+
+## The builder (stage loop) on a client it has never seen
+
+The sample order (`scripts/sample_order/`, a coffee-subscription pause desk) was built eleven times
+with real models on free tiers between Dec 16 and 17. Each failure exposed a gap in the harness, not
+only in the model; every row's fix is a commit.
+
+| # | Provider | Outcome | What it showed | Fix |
+|---|---|---|---|---|
+| 1 | Groq | no call made | model name was empty | provider aliases, clear error (`fa30430`) |
+| 2 | Groq | 0/16 | app required `request_id` in the payload; builder and examiner guessed different field names | mold carries a data contract (`062ece8`) |
+| 3 | Groq | 0/16 | **the checker** compared the runtime-made idempotency key; the same app re-scored 16/16 | never compare runtime-made args (`5f2fd2c`) |
+| 4 | Groq | 14/16 | mold invented a retry count and an HTTP status field | one meaning for outages; invented numbers must be marked defaults (`65647f7`) |
+| 5 | Groq | 12/16, crash | failed retries counted as calls; "re-send" meant different things; prompt over the free tier's window | count answered reads; one re-send rule; shrink oversized requests (`c5debb3`) |
+| 6 | Groq | **released with no checks** | examiner reply cut off; the gate opened anyway | **gate fails closed**; salvage cut-off replies (`07e88e0`) |
+| 7 | Groq | 6/13 | mold invented a delivery kind and hand-offs without a tool | mold check before building (`4c78fe3`) |
+| 8 | Groq | 8/16, crash | examiner fixtures off the mold's data shapes; prompt alone over the window | drop off-contract checks; lean prompt (`3d47c16`) |
+| 9 | **Gemini** | **16/16, released** | first attempt passed; 3 defaults marked | – |
+| 10 | Gemini | stopped | provider overloaded (503 "high demand") | wait out outages, then fall back (`fb21125`) |
+| 11 | Gemini | 14/16 (change order) | fallback worked; two replies cut off; result reported the last attempt, not the best | keep the best attempt; never evaluate a cut-off module (`d8620e3`) |
+
+The full stage ledger of these builds is `ledger/builder-pine-demo.jsonl` (78 rows: model, tokens,
+time, outcome and commit per stage).
+
+**What we take from it.** With a weak model and an 8 000-token-per-minute window, most failures were
+disagreements between builder and examiner about things the mold left open. The fixes moved those
+decisions into the mold (data shapes, outage meaning, re-sends, hand-offs) and made the harness
+check the mold, and the examiner's checks, against it before building. On Gemini the same order
+passed on the first attempt. Run 6 is the most important row: a gate that opens when its examiner
+fails is not a gate; it now fails closed.
+
+**Not yet shown:** the `pine-demo` change order (1.1.0) passing its gate; a generated product
+running a scored Sim Hours shift (Friday).
+
+## Tests
+
+`pytest -q`: 79 tests, covering the contract and its auth, idempotency and blue-green
+switching (in-flight requests stay on the old version), the Halden engine and end-to-end app, discovery, the builder loop (including the
+holdout separation, the fail-closed gate, outages and fallbacks), and the kill switch.

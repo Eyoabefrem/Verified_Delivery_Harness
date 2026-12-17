@@ -1,35 +1,84 @@
 # Verified Delivery Harness
 
-TRP2 Week 2. A delivery harness exposing **Factory contract v1** over MCP
-(`describe`, `submit_order`, `order_status`, `deliver`). It turns a client order
-into a running, gated product and serves that product's live traffic.
+TRP2 Week 2. A delivery harness that takes a client's order through **Factory contract v1**
+(an MCP server: `describe`, `submit_order`, `order_status`, `deliver`), turns it into a
+checked, released app, serves that app's live traffic, and ships change orders while traffic
+continues.
+
+Two ways a product gets built:
+
+- **Halden Trail refund desk** (the worked example): a deterministic policy engine (R1–R12) written
+  for the brief, gated by 34 holdout checks that live in a separate repository.
+- **Any other client** (Friday's scenario): the **builder stage loop** — analyse → plan → examine →
+  implement ⇄ evaluate — writes the mold and the app with models, a different model writes the
+  checks, and the gate releases a version only when they pass.
+
+| Document | What it answers |
+|---|---|
+| [DESIGN.md](DESIGN.md) | How each of the brief's ten capabilities is built, and why |
+| [CLAIMS.md](CLAIMS.md) | Every claim we make, with the evidence and the command to check it |
+| [RELEASES.md](RELEASES.md) | What was released, when, from which commit, and what changed |
+| [RESULTS.md](RESULTS.md) | Sim Hours runs, dry runs, mutation testing, and what went wrong |
+| [docs/MUTATION.md](docs/MUTATION.md) | The mutation record: 13 of 15 planted bugs caught |
+
+Evidence folders: [`ledger/`](ledger) (every stage run), [`deliveries/`](deliveries) (every deliver call
+and the version that served it), [`releases/`](releases) (release records), [`conversations/`](conversations)
+(discovery questions and answers).
 
 ## Layout
 
-| Path | What | Status |
-|---|---|---|
-| `harness/server.py` | MCP front door (Streamable HTTP at `/mcp`, `/healthz`) | scaffolded |
-| `harness/auth.py` | Bearer + `X-SimHours-Signature` HMAC on the raw body, ±300 s | done + tests |
-| `harness/store.py` | SQLite: orders, deliveries (by `request_id`), effects (by idem key), ledger | done |
-| `harness/router.py` | live-version pointer, blue-green switch, in-flight drain | done + tests |
-| `harness/orders.py` | background pipeline; currently deploys the baseline app | stub |
-| `harness/world.py` | MCP client to the Sim Hours world | needs live check |
-| `products/halden_trail/mold/` | mold v1, open questions with marked defaults | draft |
-| `products/halden_trail/app/` | refund desk: deterministic engine + LLM intake | next |
-| `../vdh-holdouts/` (separate private repo) | E1–E10 holdout checks; builders never get it | next |
+| Path | What |
+|---|---|
+| `harness/server.py` | MCP front door over Streamable HTTP (`/mcp`, `/healthz`) |
+| `harness/relay.py` | The same front door over the Sim Hours relay (outbound only, no public address) |
+| `harness/auth.py` | Bearer secret + `X-SimHours-Signature` HMAC over the raw body, ±300 s |
+| `harness/orders.py` | The order pipeline: discovery → build → gate → deploy → mark complete; change orders |
+| `harness/discovery.py` | Asks the client's people questions through the world's `ask_person` |
+| `harness/channel.py` | Traffic channel: idempotent on `request_id`, answers before the deadline, kill switch |
+| `harness/router.py` | Live-version pointer, health-checked blue-green switch, drain of the old version |
+| `harness/store.py` | SQLite: orders, deliveries, effects (by idempotency key), ledger |
+| `harness/gate.py` | Halden release gate: runs the holdouts black-box through the real channel |
+| `harness/builder/` | Stage loop, model routing, examiner cases, product repos, ledger |
+| `products/halden_trail/` | Mold, policies v1/v2 (data), engine (R1–R12), keyword intake, app |
+| `products/_runtime/` | The narrow runtime every generated app runs inside (`ctx.read/act/recall`) |
+| `scripts/` | `mutate.py` (mutation test), `export_evidence.py`, `smoke.py`, a sample order |
+| `../vdh-holdouts/` | **Separate repository**, never read by the builder: Halden holdouts and generated checks |
 
-## Run locally
+## Run it
 
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest -q
-$env:VDH_SECRET="change-me"; python -m harness.server
-# second terminal:
-$env:VDH_SECRET="change-me"; python scripts/smoke.py http://localhost:8000/mcp
+pytest -q                                              # 79 tests
+python -m harness.gate --holdouts ..\vdh-holdouts\cases   # Halden gate: 34/34
+copy .env.example .env                                 # then fill in VDH_SECRET and a model key
+python -m harness.server                               # front door on :8000/mcp
+python -m harness.relay                                # or: serve Sim Hours through its relay
 ```
 
-## Credits
+Build a product by hand with the stage loop (needs a model key in `.env`; free tiers work):
 
-- MCP Python SDK (`mcp`, FastMCP), Starlette, Uvicorn, httpx: open source.
-- Everything under `harness/` and `products/` was written for this project.
+```powershell
+python -m harness.builder --product pine-demo --request scripts\sample_order\request.txt `
+  --qa scripts\sample_order\qa.json --tools scripts\sample_order\tools.json --budget 1.0
+# then a change order against the released version:
+python -m harness.builder ... --change scripts\sample_order\change.txt
+```
+
+Stop everything at once: `VDH_KILL=1`, or create `data/KILL` (or `data/KILL_<run_id>` for one run).
+
+## Credits and what is ours
+
+Open source used as published: the MCP Python SDK (`mcp`, FastMCP and its Streamable HTTP client),
+Starlette, Uvicorn, httpx, PyYAML, pytest and pytest-asyncio. Models used through their public APIs:
+Groq and Google Gemini free tiers for builder dry runs; any OpenAI-compatible gateway or the
+Anthropic API is supported.
+
+Techniques taken from published work and credited where used: holdout checks (McCarthy 2026),
+blue-green release (Fowler 2010), idempotency keys (IETF Idempotency-Key draft), mutation testing
+(DeMillo et al. 1978), the mold as source (Böckeler 2025).
+
+Everything under `harness/`, `products/`, `scripts/` and `tests/` was written for this project, with
+Claude Code as the coding assistant under the author's direction and review. The Halden holdout
+cases in `../vdh-holdouts` were written by a separate examiner session from the brief and
+`docs/holdout_case_schema.md` only, following `docs/examiner_prompt.md`.
