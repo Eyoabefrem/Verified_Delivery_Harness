@@ -24,6 +24,7 @@ from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from . import config
+from .config import data_dir
 from .mcpconn import SharedSession
 from .world import unwrap_envelope
 
@@ -35,7 +36,6 @@ from . import server  # noqa: E402  (tools, CHANNEL, STORE, RUNNER)
 log = logging.getLogger("vdh.relay")
 DEFAULT_URL = "https://simhours.10academy.org/api/mcp/relay"
 POLLERS = 3                       # Sim Hours allows at most 4 concurrent polls
-ITEM_LOG = Path("data") / "relay_items.log"
 
 TOOLS = {
     "describe": server.describe,
@@ -54,8 +54,9 @@ def _first(d: dict, *keys, default=None):
 
 def _log_item(item: dict) -> None:
     try:
-        ITEM_LOG.parent.mkdir(exist_ok=True)
-        with ITEM_LOG.open("a", encoding="utf-8") as f:
+        item_log = data_dir() / "relay_items.log"
+        item_log.parent.mkdir(parents=True, exist_ok=True)
+        with item_log.open("a", encoding="utf-8") as f:
             f.write(json.dumps({"at": time.time(), "item": item}, default=str)[:20000] + "\n")
     except OSError:
         pass

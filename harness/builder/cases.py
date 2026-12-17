@@ -27,6 +27,7 @@ the case id, pass/fail and the names of what failed, never expected values.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -203,11 +204,34 @@ async def run_case(case: dict, app_path: Path, version: str = "candidate") -> di
             "effects": world.effects, "violations": world.violations}
 
 
-async def run_all(cases: list[dict], app_path: Path, version: str = "candidate") -> list[dict]:
+# pass^k: a check whose app changed something (money, tickets, approvals) is run this many
+# times in fresh worlds and passes only if every trial passes with the same effects.
+GATE_TRIALS = max(1, int(os.environ.get("VDH_GATE_TRIALS", "3")))
+
+
+def _effect_sig(r: dict) -> list:
+    return sorted((e["tool"], json.dumps(e.get("args"), sort_keys=True, default=str)) for e in r.get("effects") or [])
+
+
+async def run_all(cases: list[dict], app_path: Path, version: str = "candidate",
+                  trials: int | None = None) -> list[dict]:
+    k = GATE_TRIALS if trials is None else max(1, trials)
     out = []
     for c in cases:
         try:
-            out.append(await run_case(c, app_path, version))
+            r = await run_case(c, app_path, version)
+            r["trials"] = 1
+            if r.get("effects"):              # side-effecting check: repeat it
+                for _ in range(k - 1):
+                    again = await run_case(c, app_path, version)
+                    r["trials"] += 1
+                    if not again["passed"]:
+                        r["passed"] = False
+                        r["failed"] = sorted(set(r.get("failed", [])) | set(again.get("failed", [])))
+                    if _effect_sig(again) != _effect_sig(r):
+                        r["passed"] = False
+                        r["failed"] = sorted(set(r.get("failed", [])) | {"repeat"})
+            out.append(r)
         except Exception as e:  # noqa: BLE001  a broken case or module fails, never crashes the gate
             out.append({"id": c.get("id"), "passed": False, "failed": ["load"], "errors": [f"{type(e).__name__}: {e}"]})
     return out

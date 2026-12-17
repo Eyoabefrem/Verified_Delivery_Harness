@@ -26,6 +26,7 @@ from products.halden_trail.app.app import HaldenApp
 from products.halden_trail.app.services import Services
 
 from . import config
+from .config import data_dir
 from .builder import Router as BuildRouter, StageLoop
 from .builder.models import RunBudget
 from .discovery import discover
@@ -35,7 +36,6 @@ from .world import World
 
 log = logging.getLogger("vdh.orders")
 ROOT = Path(__file__).resolve().parent.parent
-DATA = ROOT / "data"
 
 
 def new_product_id(order: dict) -> str:
@@ -149,8 +149,8 @@ class OrderRunner:
                     break
             except Exception as e:  # noqa: BLE001
                 log.warning("tools/list failed: %s", e)
-        DATA.mkdir(exist_ok=True)
-        (DATA / f"world_tools_{o['run_id']}.json").write_text(json.dumps(schemas, indent=2), encoding="utf-8")
+        data_dir().mkdir(parents=True, exist_ok=True)
+        (data_dir() / f"world_tools_{o['run_id']}.json").write_text(json.dumps(schemas, indent=2), encoding="utf-8")
         svc = Services(app_world.call, schemas=schemas, cents=True)
         app = HaldenApp(version, policy, svc, self.store, pid, cents=True)
         if pid not in self._pollers:
@@ -248,8 +248,8 @@ class OrderRunner:
         qa = []
         if live:
             view = await factory.view()
-            DATA.mkdir(exist_ok=True)
-            qa = await discover(factory, o, view, is_halden(o), DATA / "discovery")
+            data_dir().mkdir(parents=True, exist_ok=True)
+            qa = await discover(factory, o, view, is_halden(o), data_dir() / "discovery")
         self._ledger(o, "discover", t0, "ok", f"{len(qa)} questions asked")
 
         if live and self.generated(o):

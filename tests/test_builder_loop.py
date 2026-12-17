@@ -385,3 +385,34 @@ def test_gateway_from_the_order_wins(monkeypatch):
     monkeypatch.setenv("SIMHOURS_MODEL", "m-2")
     cfg = resolve(None)
     assert (cfg.base_url, cfg.model, cfg.api_key, cfg.source) == ("https://sh.example/v1", "m-2", "env-key", "simhours_env")
+
+
+def test_sandbox_model_vars_pick_anthropic_and_share_budget(monkeypatch):
+    """The sandbox names: both bases given -> the Anthropic one; the budget is the run's,
+    less a reserve, and is shared by the build and the change order."""
+    from harness.builder import models as m
+    for k in list(__import__("os").environ):
+        if k.startswith(("SIMHOURS_", "VDH_MODEL", "VDH_ROUTE")):
+            monkeypatch.delenv(k, raising=False)
+    monkeypatch.setenv("SIMHOURS_MODEL_OPENAI_BASE_URL", "https://gw.example/openai/v1")
+    monkeypatch.setenv("SIMHOURS_MODEL_ANTHROPIC_BASE_URL", "https://gw.example/anthropic")
+    monkeypatch.setenv("SIMHOURS_MODEL_API_KEY", "k")
+    monkeypatch.setenv("SIMHOURS_BUDGET_USD", "5")
+    cfg = m.resolve()
+    assert (cfg.provider, cfg.base_url, cfg.source) == ("anthropic", "https://gw.example/anthropic", "simhours_env")
+    assert cfg.model == "claude-sonnet-5-5"
+    a, b = m.RunBudget("run-x"), m.RunBudget("run-x")
+    assert a.usd_cap == 4.5
+    a.add(m.ModelReply("t", "anthropic", "claude-sonnet-5-5", 10, 5, 1.25, True))
+    assert b.usd == 1.25 and b.tokens == 15
+
+
+async def test_side_effecting_checks_run_more_than_once(tmp_path):
+    """pass^k: a check whose app changed something runs GATE_TRIALS times, all must pass."""
+    from harness.builder.cases import run_all
+    from harness.builder.prompts import extract_code
+    app = tmp_path / "app.py"
+    app.write_text(extract_code(GOOD) or GOOD, encoding="utf-8")
+    res = await run_all(CASES, app, trials=3)
+    assert all(r["passed"] for r in res)
+    assert any(r.get("trials") == 3 for r in res) and all(r["trials"] in (1, 3) for r in res)

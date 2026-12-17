@@ -59,7 +59,7 @@ async def test_kill_switch_stops_traffic_and_lifts_cleanly(tmp_path, monkeypatch
     import harness.channel as ch
     from harness.router import Router
     from harness.store import Store
-    monkeypatch.setattr(ch, "DATA", tmp_path)
+    monkeypatch.setenv("VDH_DATA_DIR", str(tmp_path))
     calls = []
 
     class App:

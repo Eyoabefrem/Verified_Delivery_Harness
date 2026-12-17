@@ -12,11 +12,11 @@ import time
 from pathlib import Path
 
 from .router import Router
+from .config import data_dir
 from .store import Store
 
 log = logging.getLogger("vdh.channel")
 
-DATA = Path(__file__).resolve().parents[1] / "data"
 
 
 def kill_switch(product_id: str, run_id: str = "") -> str:
@@ -24,8 +24,9 @@ def kill_switch(product_id: str, run_id: str = "") -> str:
     data/KILL_<product_id> or data/KILL_<run_id>. The same switch stops the builder."""
     if os.environ.get("VDH_KILL") == "1":
         return "VDH_KILL=1"
+    data = data_dir()
     for name in ("KILL", f"KILL_{product_id}", f"KILL_{run_id}" if run_id else ""):
-        if name and (DATA / name).exists():
+        if name and (data / name).exists():
             return f"data/{name}"
     return ""
 

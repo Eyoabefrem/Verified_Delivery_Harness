@@ -69,6 +69,8 @@ LEGEND = """What the names mean:
 - no_calls.<tool>: the code called a tool the rules forbid in that situation
 - idempotency_key: a change was made without a key (only ctx.act adds one)
 - crash / load / health: the module raised, or could not be loaded
+- repeat: the same check, run again in a fresh world, made different changes (the code depends on
+  something other than its input, such as time, randomness or a counter outside ctx)
 If almost every check fails on the same names, look for one early-exit path that every delivery takes."""
 
 

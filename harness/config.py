@@ -1,5 +1,14 @@
 import os
 from dataclasses import dataclass
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def data_dir() -> Path:
+    """Working files: VDH_DATA_DIR, else the sandbox's SIMHOURS_WORKDIR, else ./data."""
+    d = os.environ.get("VDH_DATA_DIR") or os.environ.get("SIMHOURS_WORKDIR")
+    return Path(d) if d else ROOT / "data"
 
 # Variables set in the real environment before start-up always win over .env.
 _PROCESS_ENV = set(os.environ)
@@ -49,11 +58,12 @@ def _load_dotenv(path: str = ".env") -> None:
 
 def load() -> Settings:
     _load_dotenv()
+    data_dir().mkdir(parents=True, exist_ok=True)
     return Settings(
         secret=os.environ.get("VDH_SECRET", ""),
         sig_tolerance=int(os.environ.get("VDH_SIG_TOLERANCE", "300")),
         auth_disabled=os.environ.get("VDH_AUTH_DISABLED", "0") == "1",
-        db_path=os.environ.get("VDH_DB_PATH", "data/harness.db"),
+        db_path=os.environ.get("VDH_DB_PATH") or str(data_dir() / "harness.db"),
         repo_url=os.environ.get("VDH_REPO_URL", ""),
         port=int(os.environ.get("PORT") or os.environ.get("VDH_PORT") or "8000"),   # the platform's PORT wins
         public_url=os.environ.get("VDH_PUBLIC_URL", "").rstrip("/"),

@@ -142,8 +142,22 @@ def _first(d: dict, *keys: str) -> str:
 
 
 def _simhours_env() -> dict[str, str]:
-    """SIMHOURS_MODEL_* by role, tolerant of the exact names."""
+    """The sandbox's model service. The brief names SIMHOURS_MODEL_ANTHROPIC_BASE_URL,
+    SIMHOURS_MODEL_OPENAI_BASE_URL and SIMHOURS_MODEL_API_KEY. When both bases are given the
+    Anthropic one is used: the routing table has distinct Claude models for builder and examiner.
+    Other SIMHOURS_MODEL_* names are still read, tolerantly."""
     out: dict[str, str] = {}
+    ant, oai = os.environ.get("SIMHOURS_MODEL_ANTHROPIC_BASE_URL", ""), os.environ.get("SIMHOURS_MODEL_OPENAI_BASE_URL", "")
+    if os.environ.get("SIMHOURS_MODEL_API_KEY") and (ant or oai):
+        out["api_key"] = os.environ["SIMHOURS_MODEL_API_KEY"]
+        prefer = os.environ.get("VDH_SIMHOURS_PROVIDER", "anthropic" if ant else "openai").lower()
+        if prefer == "anthropic" and ant:
+            out.update(provider="anthropic", base_url=ant)
+        else:
+            out.update(provider="openai", base_url=oai or ant)
+        if os.environ.get("SIMHOURS_MODEL"):
+            out["model"] = os.environ["SIMHOURS_MODEL"]
+        return out
     for k, v in os.environ.items():
         if not k.startswith("SIMHOURS_MODEL") or not v:
             continue
@@ -183,7 +197,9 @@ def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
     if sh.get("api_key"):
         prov = "anthropic" if "anthropic" in sh.get("provider", "").lower() or \
             "anthropic.com" in sh.get("base_url", "") else "openai"
-        return ModelConfig(prov, stage_model or sh.get("model", ""), sh.get("base_url", ""),
+        model = stage_model or sh.get("model", "") or os.environ.get("VDH_MODEL", "") or \
+            ("claude-sonnet-5-5" if prov == "anthropic" else "")
+        return ModelConfig(prov, model, sh.get("base_url", ""),
                            sh["api_key"], "simhours_env")
     prov = os.environ.get("VDH_MODEL_PROVIDER", "").lower() or \
         ("anthropic" if os.environ.get("ANTHROPIC_API_KEY") else "openai")
@@ -199,20 +215,44 @@ def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
     return ModelConfig(prov, model, base, key, "env")
 
 
+# Spend per run id, shared by every order of the run (the build and its change order draw on
+# one budget, as SIMHOURS_BUDGET_USD is one budget for the whole sandbox run).
+_SPENT: dict[str, list[float]] = {}
+
+
+def budget_cap() -> float:
+    """SIMHOURS_BUDGET_USD less a 10% reserve for the run's last calls, else VDH_BUDGET_USD."""
+    sh = os.environ.get("SIMHOURS_BUDGET_USD")
+    try:
+        if sh:
+            return round(float(sh) * 0.9, 4)
+    except ValueError:
+        pass
+    return float(os.environ.get("VDH_BUDGET_USD", "3.0"))
+
+
 class RunBudget:
-    """Per-run spend cap and kill switch, shared by every stage of a run."""
+    """Per-run spend cap and kill switch, shared by every stage and order of a run."""
 
     def __init__(self, run_id: str = "", usd: float | None = None, tokens: int | None = None):
         self.run_id = run_id
-        self.usd_cap = float(os.environ.get("VDH_BUDGET_USD", "3.0")) if usd is None else usd
+        self.usd_cap = budget_cap() if usd is None else usd
         self.token_cap = int(os.environ.get("VDH_BUDGET_TOKENS", "2000000")) if tokens is None else tokens
-        self.usd = 0.0
-        self.tokens = 0
+        self._spent = _SPENT.setdefault(run_id, [0.0, 0]) if run_id else [0.0, 0]
+
+    @property
+    def usd(self) -> float:
+        return self._spent[0]
+
+    @property
+    def tokens(self) -> int:
+        return int(self._spent[1])
 
     def killed(self) -> bool:
         if os.environ.get("VDH_KILL") == "1":
             return True
-        data = ROOT / "data"
+        from ..config import data_dir
+        data = data_dir()
         return (data / "KILL").exists() or bool(self.run_id and (data / f"KILL_{self.run_id}").exists())
 
     def check(self) -> None:
@@ -224,8 +264,8 @@ class RunBudget:
             raise BudgetExceeded(f"run token cap {self.token_cap} reached")
 
     def add(self, r: ModelReply) -> None:
-        self.usd += r.cost_usd
-        self.tokens += r.tokens_in + r.tokens_out
+        self._spent[0] += r.cost_usd
+        self._spent[1] += r.tokens_in + r.tokens_out
 
 
 class ModelClient:

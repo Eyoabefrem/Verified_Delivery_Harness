@@ -8,7 +8,10 @@
 # outside the application folder; nothing the builder stage writes or reads is under that path,
 # and the builder's prompts never include it. No secrets are baked in: VDH_SECRET, the model
 # gateway (SIMHOURS_MODEL_* or VDH_MODEL_*), SIMHOURS_GIT_REMOTE and the relay key all come from
-# the environment at run time.
+# the environment at run time. Sandbox names read by the code: SIMHOURS_MODEL_ANTHROPIC_BASE_URL /
+# SIMHOURS_MODEL_OPENAI_BASE_URL / SIMHOURS_MODEL_API_KEY (model calls), SIMHOURS_BUDGET_USD (the run's
+# cap, 10% kept in reserve), SIMHOURS_GIT_REMOTE (each product pushed to branch products/<id>) and
+# SIMHOURS_WORKDIR (database, product repos, logs; /app/data when unset).
 FROM --platform=linux/amd64 python:3.12-slim
 
 RUN apt-get update \
@@ -34,8 +37,6 @@ RUN git config --global user.name "vdh-harness[bot]" \
 
 ENV PYTHONUNBUFFERED=1 \
     PORT=8000 \
-    VDH_DB_PATH=/app/data/harness.db \
-    VDH_REPOS_DIR=/app/data/repos \
     VDH_HOLDOUTS_DIR=/opt/vdh-holdouts/cases \
     VDH_EXAMINER_DIR=/opt/vdh-holdouts/generated \
     VDH_MODE=server

@@ -22,6 +22,8 @@ from pathlib import Path
 
 import httpx
 
+from ..config import data_dir
+
 log = logging.getLogger("vdh.repo")
 ROOT = Path(__file__).resolve().parents[2]
 IDENTITY = ("vdh-harness[bot]", "vdh-harness@users.noreply.local")
@@ -30,9 +32,12 @@ IDENTITY = ("vdh-harness[bot]", "vdh-harness@users.noreply.local")
 class ProductRepo:
     def __init__(self, product_id: str, root: Path | None = None):
         self.product_id = product_id
-        self.path = Path(root or os.environ.get("VDH_REPOS_DIR", ROOT / "data" / "repos")) / product_id
+        self.path = Path(root or os.environ.get("VDH_REPOS_DIR") or data_dir() / "repos") / product_id
         self.path.mkdir(parents=True, exist_ok=True)
         remote = os.environ.get("VDH_PRODUCT_REMOTE") or os.environ.get("SIMHOURS_GIT_REMOTE") or ""
+        # A remote per product ("{product}" in the URL) takes main; one shared remote (the
+        # sandbox's SIMHOURS_GIT_REMOTE) takes a branch per product so products never collide.
+        self.branch = "main" if "{product}" in remote else f"products/{product_id}"
         self.remote = remote.replace("{product}", product_id)
         if not (self.path / ".git").exists():
             self._git("init", "-q")
@@ -66,7 +71,7 @@ class ProductRepo:
         self._git(*args)
         sha = self.head()
         if self.remote:
-            r = subprocess.run(["git", "push", "-q", self.remote, "HEAD:main"], cwd=self.path,
+            r = subprocess.run(["git", "push", "-q", self.remote, f"HEAD:refs/heads/{self.branch}"], cwd=self.path,
                                capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
                 log.warning("push to product remote failed: %s", r.stderr.strip()[:200])

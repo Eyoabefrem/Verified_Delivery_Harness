@@ -75,9 +75,17 @@ docker run -p 8000:8000 -e PORT=8000 -e VDH_SECRET=... vdh-harness          # fr
 docker run -e VDH_MODE=relay -e SIMHOURS_RELAY_KEY=... -e VDH_SECRET=... vdh-harness   # via the relay
 ```
 
-No secrets are in the image. At run time it reads `VDH_SECRET`, the model gateway (`SIMHOURS_MODEL_*`,
-or `VDH_MODEL_*` / `ANTHROPIC_API_KEY`), `SIMHOURS_GIT_REMOTE` for product repositories, and the relay
-key. The holdout checks enter through their own build context into `/opt/vdh-holdouts`, outside the
+No secrets are in the image. At run time it reads `VDH_SECRET` and the relay key, and the sandbox's
+variables:
+
+| Variable | Used for |
+|---|---|
+| `SIMHOURS_MODEL_ANTHROPIC_BASE_URL`, `SIMHOURS_MODEL_OPENAI_BASE_URL`, `SIMHOURS_MODEL_API_KEY` | every model call; the Anthropic base is preferred when both are set (builder `claude-opus-5-5`/`claude-sonnet-5-5`, examiner `claude-sonnet-5-5`); `VDH_SIMHOURS_PROVIDER=openai` switches |
+| `SIMHOURS_BUDGET_USD` | the run's spend cap, shared by the build and the change order, with 10% held back |
+| `SIMHOURS_GIT_REMOTE` | each product repository is pushed after every commit, to branch `products/<product_id>` |
+| `SIMHOURS_WORKDIR` | database, product repositories, discovery logs and relay log (`/app/data` when unset) |
+
+Outside the sandbox, `VDH_MODEL_*` or `ANTHROPIC_API_KEY` and `VDH_PRODUCT_REMOTE` do the same jobs. The holdout checks enter through their own build context into `/opt/vdh-holdouts`, outside the
 application folder; without them the gate refuses every release.
 
 ## Credits and what is ours

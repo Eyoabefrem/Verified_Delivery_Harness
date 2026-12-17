@@ -81,6 +81,10 @@ outage (5xx or no answer) is waited out for up to 4 minutes, then the client swi
   (`VDH_GATE_MIN=1.0`). It **fails closed**: fewer than `VDH_MIN_HOLDOUTS` (6) usable checks means no
   release. Checks whose fixtures break the mold's data contract are dropped before the gate (counted
   in the ledger), because they test a guess, not a rule.
+- **Money-moving checks run more than once (pass^k):** any check whose app refunded, credited,
+  asked for approval (Halden) or made any change (generated) is re-run in a fresh world
+  `VDH_GATE_TRIALS` times (3); it passes only if every trial passes and, for generated apps, every
+  trial makes the same changes (`repeat` otherwise).
 - **How we know the checks are not weak:** `scripts/mutate.py` plants bugs and runs the gate;
   13 of 15 were caught (`docs/MUTATION.md`).
 

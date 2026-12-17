@@ -23,6 +23,8 @@ shown in a scored run" says so.
 | C15 | Gaps nobody answered become marked defaults | Halden mold `source: default` entries; generated molds list `decisions` with `source: default`; the build commit message counts them | `products/halden_trail/mold/mold.v1.yaml`; `git -C data/repos/pine-demo log --grep="defaults marked"` |
 | C16 | A budget and a kill switch per run stop the builder and live traffic | `RunBudget` checked before every model call; `channel.kill_switch` | `pytest -k "kill_switch or budget" -q` |
 | C17 | Provider trouble does not stop a build: rate limits waited out, outages fall back to a second model | Dry run 11 ledger: `gemini-flash-latest` down 275 s, then `gemini-3-flash-preview` answered | `ledger/builder-pine-demo.jsonl`; `pytest -k outage -q` |
+| C19 | Money-moving checks are run more than once (pass^k, k=3) | `harness/gate.py` and `harness/builder/cases.py` re-run any check that changed something; all trials must pass | `pytest -k "more_than_once" -q` |
+| C20 | The container uses the sandbox's model service, budget, git remote and workdir | `harness/builder/models.py` (`_simhours_env`, `budget_cap`), `harness/builder/repo.py`, `harness/config.py` (`data_dir`) | `pytest -k sandbox_model_vars -q` |
 | C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
 
 ## Not claimed
@@ -31,6 +33,9 @@ shown in a scored run" says so.
   builder (tested end to end against a fake world in `tests/test_builder_orders.py`), but Friday's
   run is the first real one.
 - **The `pine-demo` change order passing its gate** (best so far 14/16).
+- **The container image run end to end.** It is built from this `Dockerfile`; the sandbox run is its
+  first run against the real model service and git remote. Push failures are logged, not fatal, so
+  a rejected push shows in the container log, not in the release.
 - **Live errors becoming issues for the next build automatically.** A person reads the issue and the
   ledger.
 - **Formal proofs** of any rule; "never refund more than was paid" holds by construction, not by a

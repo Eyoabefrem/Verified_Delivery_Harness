@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
+import os
 import re
 import sys
 import time
@@ -152,13 +153,27 @@ def _compare(case: dict, w: FakeWorld, statuses: list[str], errors: list[str]) -
             "unchecked": unchecked, "expected": exp, "actual": actual}
 
 
+GATE_TRIALS = max(1, int(os.environ.get("VDH_GATE_TRIALS", "3")))
+
+
 async def run_all(cases_dir: Path, policy_override: int | None = None) -> list[dict]:
     results = []
     for f in sorted(cases_dir.glob("*.y*ml")):
         case = yaml.safe_load(f.read_text(encoding="utf-8"))
         case.setdefault("id", f.stem)
         try:
-            results.append(await run_case(case, policy_override))
+            r = await run_case(case, policy_override)
+            r["trials"] = 1
+            act = r.get("actual") or {}
+            if act.get("refund_calls") or act.get("credit_calls") or act.get("approvals"):
+                # money-moving check: pass^k, every trial in a fresh world must pass
+                for _ in range(GATE_TRIALS - 1):
+                    again = await run_case(case, policy_override)
+                    r["trials"] += 1
+                    if not again["passed"]:
+                        r["passed"] = False
+                        r["failed_fields"] = sorted(set(r["failed_fields"]) | set(again["failed_fields"]) | {"repeat"})
+            results.append(r)
         except Exception as e:  # noqa: BLE001
             results.append({"id": case["id"], "passed": False, "failed_fields": ["crash"],
                             "unchecked": [], "expected": case.get("expect"),
