@@ -69,7 +69,8 @@ outage (5xx or no answer) is waited out for up to 4 minutes, then the client swi
 ### 5. Checks and a gate
 
 - **Where the checks live:** `../vdh-holdouts`, a separate repository. Halden's 34 cases were written
-  by a separate examiner session from the brief alone (`docs/examiner_prompt.md`). Generated
+  by a separate examiner, Gemini in the Antigravity IDE (a different vendor and model from the Claude
+  builder), from the brief alone (`docs/examiner_prompt.md`). Generated
   products' checks are written by the examine stage into `../vdh-holdouts/generated/<product>`,
   outside the product repo.
 - **What the builder sees:** case ids, pass/fail and the names of what failed (`statuses`,
