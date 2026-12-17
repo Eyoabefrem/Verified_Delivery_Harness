@@ -32,6 +32,11 @@ shown in a scored run" says so.
 - **A generated product in a scored Sim Hours run.** The pipeline routes non-Halden orders to the
   builder (tested end to end against a fake world in `tests/test_builder_orders.py`), but Friday's
   run is the first real one.
+- **A harness-made repository for the Halden Trail product.** The refund desk (`products/halden_trail`)
+  was written with a coding agent under a person's steering, inside this repository, before the stage
+  loop existed; its commits are the person's, not `vdh-harness[bot]`'s. What the harness did make for
+  Halden: the order handling, discovery log, gate runs, releases and deliveries. Products built by the
+  stage loop (`pine-demo`, Friday's client) each get their own repository, issues and bot commits.
 - **The `pine-demo` change order passing its gate** (best so far 14/16).
 - **The container image run end to end.** It is built from this `Dockerfile`; the sandbox run is its
   first run against the real model service and git remote. Push failures are logged, not fatal, so
