@@ -102,6 +102,6 @@ blue-green release (Fowler 2010), idempotency keys (IETF Idempotency-Key draft),
 Everything under `harness/`, `products/`, `scripts/` and `tests/` was written for this project, with
 Claude Code as the coding assistant under the author's direction and review. The Halden holdout
 cases in `../vdh-holdouts` were written by a separate examiner: Gemini, in the Antigravity IDE, in its
-own session with no access to this repository's code, working from the brief and
+own session with only the `vdh-holdouts` folder open (never this repository), working from the brief and
 `docs/holdout_case_schema.md` only, following `docs/examiner_prompt.md`. The builder side (Claude Code)
 never read them; it sees only the gate's verdicts and failure names.
