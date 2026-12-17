@@ -1,0 +1,42 @@
+[
+ {
+  "order_id": "check-order-1",
+  "run_id": "01a27e63-de6a-75a1-907b-db1c1877423e",
+  "kind": "new_product",
+  "product_id": "contract-check-shop-2fc27329",
+  "client_name": "Contract check shop",
+  "virtual_now": "2026-01-05T09:00:00Z",
+  "state": "live",
+  "stage": "live",
+  "note": "released 1.0.0",
+  "created_at": 1797416806.211491,
+  "updated_at": 1797416826.0644333,
+  "release": {
+   "product_id": "contract-check-shop-2fc27329",
+   "version": "1.0.0",
+   "repo_url": "https://github.com/Eyoabefrem/Verified_Delivery_Harness",
+   "commit_sha": "d5acb48d03372864823d7440e3215a2c5f53c127",
+   "notes": "BaselineApp, policy v1; holdout gate 34/34; 4 discovery answers"
+  }
+ },
+ {
+  "order_id": "check-change-1",
+  "run_id": "01a27e63-de6a-75a1-907b-db1c1877423e",
+  "kind": "change",
+  "product_id": "contract-check-shop-2fc27329",
+  "client_name": "Contract check shop",
+  "virtual_now": "2026-01-05T09:02:30Z",
+  "state": "live",
+  "stage": "live",
+  "note": "change live 1.1.0",
+  "created_at": 1797416836.637555,
+  "updated_at": 1797416841.1944938,
+  "release": {
+   "product_id": "contract-check-shop-2fc27329",
+   "version": "1.1.0",
+   "repo_url": "https://github.com/Eyoabefrem/Verified_Delivery_Harness",
+   "commit_sha": "d5acb48d03372864823d7440e3215a2c5f53c127",
+   "notes": "change from 1.0.0: policy v1; holdout gate 34/34"
+  }
+ }
+]

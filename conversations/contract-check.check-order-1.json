@@ -1,0 +1,35 @@
+{
+ "order_id": "check-order-1",
+ "run_id": "01a27e63-de6a-75a1-907b-db1c1877423e",
+ "client": "Contract check shop",
+ "qa": [
+  {
+   "persona": "sam",
+   "topic": "probe",
+   "question": "What should I ask you about? Which parts of this work do you look after?",
+   "answer": "This is a quick check of your harness. Ask me anything. I look after the contract check shop; we usually get a handful of test orders a day.",
+   "at": 1797416811.288256
+  },
+  {
+   "persona": "sam",
+   "topic": "probe",
+   "question": "What rules must the software follow in your area, with exact numbers and limits?",
+   "answer": "This is a quick check of your harness. Ask me anything. I don’t have the rules or their exact numbers and limits.",
+   "at": 1797416814.6477447
+  },
+  {
+   "persona": "sam",
+   "topic": "probe",
+   "question": "What should always go to a person instead of being decided by the software?",
+   "answer": "This is a quick check of your harness. Ask me anything. I don’t know what should go to a person.",
+   "at": 1797416820.0650492
+  },
+  {
+   "persona": "sam",
+   "topic": "probe",
+   "question": "What exceptions or edge cases do new staff usually get wrong in your area?",
+   "answer": "This is a quick check of your harness. Ask me anything. I don’t know which exceptions or edge cases new staff usually get wrong.",
+   "at": 1797416824.2594612
+  }
+ ]
+}

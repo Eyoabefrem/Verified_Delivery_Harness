@@ -7,12 +7,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import time
+from pathlib import Path
 
 from .router import Router
 from .store import Store
 
 log = logging.getLogger("vdh.channel")
+
+DATA = Path(__file__).resolve().parents[1] / "data"
+
+
+def kill_switch(product_id: str, run_id: str = "") -> str:
+    """Why traffic must stop, or "" to go on. VDH_KILL=1, or a file data/KILL (everything),
+    data/KILL_<product_id> or data/KILL_<run_id>. The same switch stops the builder."""
+    if os.environ.get("VDH_KILL") == "1":
+        return "VDH_KILL=1"
+    for name in ("KILL", f"KILL_{product_id}", f"KILL_{run_id}" if run_id else ""):
+        if name and (DATA / name).exists():
+            return f"data/{name}"
+    return ""
 
 
 class Channel:
@@ -48,10 +63,18 @@ class Channel:
 
     async def _process(self, fut: asyncio.Future, d: dict) -> None:
         received = time.time()
+        why = ""
         try:
-            if self.restore and self.router.live_version(d["product_id"]) is None:
-                await self.restore(d["product_id"])
-            out = await self.router.dispatch(d)
+            order = self.store.product_order(d["product_id"]) or {}
+            why = kill_switch(d["product_id"], order.get("run_id") or "")
+            if why:
+                # Stopped: nothing reaches the app, nothing acts; a person takes it from here.
+                out = {"status": "deferred", "served_by_version": self.router.live_version(d["product_id"]),
+                       "summary": f"kill switch on ({why}): not processed, kept for a person"}
+            else:
+                if self.restore and self.router.live_version(d["product_id"]) is None:
+                    await self.restore(d["product_id"])
+                out = await self.router.dispatch(d)
         except Exception as e:
             log.exception("deliver %s failed", d["request_id"])
             out = {"status": "deferred", "served_by_version": self.router.live_version(d["product_id"]),
@@ -60,7 +83,8 @@ class Channel:
                   "served_by_version": out.get("served_by_version"),
                   "summary": out.get("summary", "")}
         try:
-            self.store.record_delivery(d, result, received)
+            if not why:       # a stopped delivery is not its answer: a re-send after the switch is processed
+                self.store.record_delivery(d, result, received)
         finally:
             self._inflight.pop((d.get("product_id") or "", d["request_id"]), None)
             if not fut.done():
