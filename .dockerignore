@@ -1,0 +1,15 @@
+.env
+.env.*
+!.env.example
+.venv
+.git
+data
+**/__pycache__
+**/*.pyc
+*.egg-info
+.pytest_cache
+*.pdf
+ledger
+deliveries
+releases
+conversations

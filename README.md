@@ -67,6 +67,19 @@ python -m harness.builder ... --change scripts\sample_order\change.txt
 
 Stop everything at once: `VDH_KILL=1`, or create `data/KILL` (or `data/KILL_<run_id>` for one run).
 
+## Container (linux/amd64, serves on `$PORT`)
+
+```powershell
+docker build --platform linux/amd64 --build-context holdouts=..\vdh-holdouts\cases -t vdh-harness .
+docker run -p 8000:8000 -e PORT=8000 -e VDH_SECRET=... vdh-harness          # front door
+docker run -e VDH_MODE=relay -e SIMHOURS_RELAY_KEY=... -e VDH_SECRET=... vdh-harness   # via the relay
+```
+
+No secrets are in the image. At run time it reads `VDH_SECRET`, the model gateway (`SIMHOURS_MODEL_*`,
+or `VDH_MODEL_*` / `ANTHROPIC_API_KEY`), `SIMHOURS_GIT_REMOTE` for product repositories, and the relay
+key. The holdout checks enter through their own build context into `/opt/vdh-holdouts`, outside the
+application folder; without them the gate refuses every release.
+
 ## Credits and what is ours
 
 Open source used as published: the MCP Python SDK (`mcp`, FastMCP and its Streamable HTTP client),

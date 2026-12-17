@@ -55,7 +55,7 @@ def load() -> Settings:
         auth_disabled=os.environ.get("VDH_AUTH_DISABLED", "0") == "1",
         db_path=os.environ.get("VDH_DB_PATH", "data/harness.db"),
         repo_url=os.environ.get("VDH_REPO_URL", ""),
-        port=int(os.environ.get("VDH_PORT", "8000")),
+        port=int(os.environ.get("PORT") or os.environ.get("VDH_PORT") or "8000"),   # the platform's PORT wins
         public_url=os.environ.get("VDH_PUBLIC_URL", "").rstrip("/"),
     )
 

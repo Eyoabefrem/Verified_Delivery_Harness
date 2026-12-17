@@ -119,8 +119,11 @@ class OrderRunner:
 
     async def _gate(self, o: dict) -> tuple[bool, str]:
         cases = Path(os.environ.get("VDH_HOLDOUTS_DIR", str(ROOT.parent / "vdh-holdouts" / "cases")))
-        if not cases.is_dir():
-            return True, "gate skipped: no holdouts available"
+        if not cases.is_dir() or not any(cases.glob("*.y*ml")):
+            # Fail closed: no checks, no release. VDH_ALLOW_UNGATED=1 is for local smoke tests only.
+            if os.environ.get("VDH_ALLOW_UNGATED") == "1":
+                return True, "gate skipped: no holdouts (VDH_ALLOW_UNGATED=1, not for scored runs)"
+            return False, f"no holdouts at {cases}: not releasable"
         from .gate import run_all  # local import: gate imports the product app
         t0 = time.time()
         results = await run_all(cases)
