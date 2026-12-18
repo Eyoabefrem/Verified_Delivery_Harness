@@ -12,7 +12,8 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-asyncio"]
-llm = ["anthropic"]   # only for provider=anthropic; OpenAI-compatible gateways need nothing extra
+llm = ["anthropic"]
+github = ["pyjwt[crypto]"]   # the harness's GitHub App identity (product repos and issues)   # only for provider=anthropic; OpenAI-compatible gateways need nothing extra
 
 [build-system]
 requires = ["setuptools>=61"]

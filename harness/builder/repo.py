@@ -5,7 +5,10 @@ every message names its issue and the run that made it:
 
     #3 implement: app v1.0.0 attempt 2 [run 01a2...] [order o-1]
 
-Issues are opened on GitHub when VDH_GITHUB_TOKEN and VDH_GITHUB_REPO (owner/name
+When the harness's GitHub App is configured (github_app.py: VDH_GH_APP_ID, VDH_GH_APP_KEY_FILE,
+VDH_GH_ORG) and no explicit remote is set, the App creates the product's repository in the
+organization, commits are made as the App's bot and pushed there, and issues are opened there.
+Otherwise issues are opened on GitHub when VDH_GITHUB_TOKEN and VDH_GITHUB_REPO (owner/name
 of the product's repository) are set; otherwise they are kept as files under
 issues/ in the product repository, numbered the same way. When
 VDH_PRODUCT_REMOTE (a git URL; "{product}" is replaced) or SIMHOURS_GIT_REMOTE
@@ -20,7 +23,11 @@ import subprocess
 import time
 from pathlib import Path
 
+import re
+
 import httpx
+
+from . import github_app
 
 from ..config import data_dir
 
@@ -35,6 +42,17 @@ class ProductRepo:
         self.path = Path(root or os.environ.get("VDH_REPOS_DIR") or data_dir() / "repos") / product_id
         self.path.mkdir(parents=True, exist_ok=True)
         remote = os.environ.get("VDH_PRODUCT_REMOTE") or os.environ.get("SIMHOURS_GIT_REMOTE") or ""
+        # Precedence: an explicit remote (the sandbox's SIMHOURS_GIT_REMOTE), then the App, then local only.
+        self.gh = None if remote else github_app.app()
+        self.gh_name = re.sub(r"[^A-Za-z0-9._-]", "-", product_id)[:100]
+        self.gh_url = ""
+        self.identity = IDENTITY
+        if self.gh:
+            try:
+                self.identity = self.gh.identity()
+            except Exception as e:  # noqa: BLE001  GitHub down: keep building, locally
+                log.warning("GitHub App unavailable (%s); repository stays local", e)
+                self.gh = None
         # A remote per product ("{product}" in the URL) takes main; one shared remote (the
         # sandbox's SIMHOURS_GIT_REMOTE) takes a branch per product so products never collide.
         self.branch = "main" if "{product}" in remote else f"products/{product_id}"
@@ -49,8 +67,9 @@ class ProductRepo:
 
     # ---- git ----------------------------------------------------------
     def _git(self, *args: str, check: bool = True) -> str:
-        env = {**os.environ, "GIT_AUTHOR_NAME": IDENTITY[0], "GIT_AUTHOR_EMAIL": IDENTITY[1],
-               "GIT_COMMITTER_NAME": IDENTITY[0], "GIT_COMMITTER_EMAIL": IDENTITY[1]}
+        name, email = self.identity
+        env = {**os.environ, "GIT_AUTHOR_NAME": name, "GIT_AUTHOR_EMAIL": email,
+               "GIT_COMMITTER_NAME": name, "GIT_COMMITTER_EMAIL": email}
         r = subprocess.run(["git", *args], cwd=self.path, capture_output=True, text=True, env=env, timeout=60)
         if check and r.returncode != 0:
             raise RuntimeError(f"git {' '.join(args)}: {r.stderr.strip()[:300]}")
@@ -70,18 +89,46 @@ class ProductRepo:
             return self.head()
         self._git(*args)
         sha = self.head()
-        if self.remote:
+        if self.gh:
+            self.push_to_app()
+        elif self.remote:
             r = subprocess.run(["git", "push", "-q", self.remote, f"HEAD:refs/heads/{self.branch}"], cwd=self.path,
                                capture_output=True, text=True, timeout=120)
             if r.returncode != 0:
                 log.warning("push to product remote failed: %s", r.stderr.strip()[:200])
         return sha
 
+    def push_to_app(self) -> bool:
+        """Create the organization repository if needed and push main to it, as the App."""
+        try:
+            if not self.gh_url:
+                self.gh_url = self.gh.ensure_repo(self.gh_name, f"Product {self.product_id}, built by the Verified Delivery Harness")
+            url = self.gh.push_url(self.gh_name)
+        except Exception as e:  # noqa: BLE001
+            log.warning("GitHub App push skipped: %s", str(e)[:200])
+            return False
+        r = subprocess.run(["git", "push", "-q", url, "HEAD:refs/heads/main"], cwd=self.path,
+                           capture_output=True, text=True, timeout=120)
+        if r.returncode != 0:
+            log.warning("push to %s failed: %s", self.gh_name,
+                        re.sub(r"x-access-token:[^@]+@", "x-access-token:***@", r.stderr.strip())[:200])
+            return False
+        return True
+
     def head(self) -> str:
         return self._git("rev-parse", "HEAD")
 
     # ---- issues -------------------------------------------------------
     def open_issue(self, title: str, body: str, labels: list[str] | None = None) -> int:
+        if self.gh:
+            try:
+                if not self.gh_url:
+                    self.gh_url = self.gh.ensure_repo(self.gh_name, f"Product {self.product_id}, built by the Verified Delivery Harness")
+                n, url = self.gh.open_issue(self.gh_name, title, body, labels)
+                self._record_issue(n, title, body, labels, url=url)
+                return n
+            except Exception as e:  # noqa: BLE001  fall back to an issue file
+                log.warning("GitHub App issue failed: %s", str(e)[:200])
         token, repo = os.environ.get("VDH_GITHUB_TOKEN"), os.environ.get("VDH_GITHUB_REPO", "")
         if token and repo:
             try:
@@ -106,6 +153,11 @@ class ProductRepo:
 
     def close_issue(self, n: int, note: str) -> None:
         p = self.path / "issues" / f"{n:03d}.md"
+        if self.gh and p.exists() and "url: https://github.com/" in p.read_text(encoding="utf-8"):
+            try:
+                self.gh.close_issue(self.gh_name, n, note)
+            except Exception as e:  # noqa: BLE001
+                log.warning("GitHub App close issue failed: %s", str(e)[:200])
         if p.exists():
             p.write_text(p.read_text(encoding="utf-8") + f"\n---\nclosed: {note}\n", encoding="utf-8")
 

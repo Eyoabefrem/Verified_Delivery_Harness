@@ -67,6 +67,18 @@ python -m harness.builder ... --change scripts\sample_order\change.txt
 
 Stop everything at once: `VDH_KILL=1`, or create `data/KILL` (or `data/KILL_<run_id>` for one run).
 
+## The harness's GitHub identity
+
+Each product gets its own repository, made by the harness, not by a person. Locally the harness
+signs in as a **GitHub App** installed on an organization (`harness/builder/github_app.py`): it
+creates `<org>/<product>`, commits as the App's bot (`<app-slug>[bot]`), pushes after every commit
+and opens the build's issues there, so `#N` in a commit message links to the issue it names. It
+needs `VDH_GH_APP_ID`, `VDH_GH_APP_KEY_FILE` (the App's private key, kept outside the repository)
+and `VDH_GH_ORG`; the App can reach only that organization, and no personal token is used.
+Precedence: an explicit remote (`VDH_PRODUCT_REMOTE`, or the sandbox's `SIMHOURS_GIT_REMOTE`) wins,
+then the App, then a local repository only. `python -m harness.builder.publish <product>` moves a
+product built before the App existed into the organization (its old commits keep their identity).
+
 ## Container (linux/amd64, serves on `$PORT`)
 
 ```powershell

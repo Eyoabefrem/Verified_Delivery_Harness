@@ -416,3 +416,51 @@ async def test_side_effecting_checks_run_more_than_once(tmp_path):
     res = await run_all(CASES, app, trials=3)
     assert all(r["passed"] for r in res)
     assert any(r.get("trials") == 3 for r in res) and all(r["trials"] in (1, 3) for r in res)
+
+
+def test_github_app_identity_repo_and_issues(tmp_path, monkeypatch):
+    """With the App configured and no explicit remote, the product repository is created in the
+    organization, commits are the App bot's, and issues are opened there."""
+    import subprocess
+    from harness.builder import repo as repo_mod
+    monkeypatch.delenv("VDH_PRODUCT_REMOTE", raising=False)
+    monkeypatch.delenv("SIMHOURS_GIT_REMOTE", raising=False)
+
+    class FakeApp:
+        org = "vdh-org"
+        def __init__(self):
+            self.repos, self.issues, self.closed = [], [], []
+        def identity(self):
+            return ("vdh-factory[bot]", "1+vdh-factory[bot]@users.noreply.github.com")
+        def ensure_repo(self, name, description=""):
+            self.repos.append(name)
+            return f"https://github.com/vdh-org/{name}"
+        def push_url(self, name):
+            return str(bare)
+        def open_issue(self, name, title, body, labels=None):
+            self.issues.append(title)
+            return len(self.issues), f"https://github.com/vdh-org/{name}/issues/{len(self.issues)}"
+        def close_issue(self, name, n, note):
+            self.closed.append(n)
+
+    bare = tmp_path / "remote.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(bare)], check=True)
+    fake = FakeApp()
+    monkeypatch.setattr(repo_mod.github_app, "app", lambda: fake)
+    r = repo_mod.ProductRepo("prod-1", root=tmp_path / "repos")
+    n = r.open_issue("build v1.0.0", "body")
+    r.write("mold/mold.yaml", "x: 1\n")
+    r.commit(f"#{n} analyse: mold", run_id="run-1")
+    r.close_issue(n, "released")
+    assert fake.repos and fake.repos[0] == "prod-1" and fake.issues == ["build v1.0.0"] and fake.closed == [1]
+    log = subprocess.run(["git", "--git-dir", str(bare), "log", "main", "--format=%an|%s"],
+                         capture_output=True, text=True, check=True).stdout
+    assert "vdh-factory[bot]|#1 analyse: mold [run run-1]" in log
+
+
+def test_explicit_remote_wins_over_github_app(tmp_path, monkeypatch):
+    from harness.builder import repo as repo_mod
+    monkeypatch.setenv("SIMHOURS_GIT_REMOTE", str(tmp_path / "none.git"))
+    monkeypatch.setattr(repo_mod.github_app, "app", lambda: (_ for _ in ()).throw(AssertionError("App used")))
+    r = repo_mod.ProductRepo("prod-2", root=tmp_path / "repos")
+    assert r.gh is None and r.branch == "products/prod-2"
