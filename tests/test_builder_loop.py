@@ -464,3 +464,20 @@ def test_explicit_remote_wins_over_github_app(tmp_path, monkeypatch):
     monkeypatch.setattr(repo_mod.github_app, "app", lambda: (_ for _ in ()).throw(AssertionError("App used")))
     r = repo_mod.ProductRepo("prod-2", root=tmp_path / "repos")
     assert r.gh is None and r.branch == "products/prod-2"
+
+
+async def test_daily_quota_moves_to_fallback_model(monkeypatch):
+    """A daily free-tier quota will not reset during a build: switch to the fallback model."""
+    from harness.builder import models as m
+    monkeypatch.setenv("VDH_MODEL_FALLBACK", "model-b")
+    c = m.ModelClient(m.ModelConfig("openai", "model-a", "https://x.invalid", "k"), m.RunBudget(usd=10))
+    seen = []
+
+    async def fake_openai(system, user, max_tokens):
+        seen.append(c.cfg.model)
+        if c.cfg.model == "model-a":
+            raise m.RateLimited("HTTP 429: Quota exceeded for GenerateRequestsPerDayPerProjectPerModel", 20.0)
+        return m.ModelReply("ok", "openai", c.cfg.model, 1, 1, 0.0, False)
+    monkeypatch.setattr(c, "_openai", fake_openai)
+    r = await c.complete("s", "u", max_tokens=100)
+    assert r.text == "ok" and seen == ["model-a", "model-b"]

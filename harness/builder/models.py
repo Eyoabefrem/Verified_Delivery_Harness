@@ -335,7 +335,17 @@ class ModelClient:
                 break
             except RateLimited as e:          # free tiers: wait for the window, it does not count as a try
                 last = e
-                if time.monotonic() - t0 > 600:
+                fb = os.environ.get("VDH_MODEL_FALLBACK", "")
+                daily = bool(re.search(r"per ?day|PerDay|daily", str(e), re.I))
+                if fb and fb != self.cfg.model and not fell_back and (daily or time.monotonic() - t0 > 180):
+                    # a daily quota will not reset in time, and a long limit costs the build its window:
+                    # each Gemini model has its own quota, so move this stage to the fallback model
+                    log.warning("%s quota exhausted (%s); falling back to %s", self.cfg.model,
+                                "daily" if daily else "limited >180s", fb)
+                    self.cfg = replace(self.cfg, model=fb)
+                    fell_back = True
+                    continue
+                if daily or time.monotonic() - t0 > 600:
                     break
                 log.info("%s rate limited; waiting %.0fs", self.cfg.model, e.wait_s)
                 await asyncio.sleep(e.wait_s)
