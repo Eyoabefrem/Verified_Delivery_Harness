@@ -20,7 +20,7 @@ import subprocess
 import time
 from pathlib import Path
 
-from products._baseline.app import BaselineApp
+from products._baseline.app import BaselineApp, HoldApp
 from products._runtime import GeneratedApp, StateStore
 from products.halden_trail.app.app import HaldenApp
 from products.halden_trail.app.services import Services
@@ -225,7 +225,9 @@ class OrderRunner:
         src = self.store.get_order(dep["world_order"]) or base
         if not base:
             return False
-        if dep.get("generated"):
+        if dep.get("hold"):
+            app = HoldApp(dep["version"], dep.get("gate_note", ""))
+        elif dep.get("generated"):
             app = self._gen_app(src, pid, dep["version"], dep["app_path"], dep.get("schemas") or {})
         else:
             app = await self._app(base, src, pid, dep["version"], policy=dep["policy"])
@@ -283,7 +285,7 @@ class OrderRunner:
         version = "1.0.0"
         res = await self._build(o, pid, version, o.get("request_text") or "", qa, schemas)
         if not res.passed:
-            self._stage(ok_, "failed", f"release blocked: {res.gate_note}")
+            await self._release_hold(o, factory, pid, res, qa, schemas, t0)
             return
         self._stage(ok_, "deploying", res.gate_note)
         app = self._gen_app(o, pid, version, str(res.app_path), schemas)
@@ -297,13 +299,34 @@ class OrderRunner:
         self.store.update_order(ok_, state="live", stage="live", note=f"released {version}", release=release)
         self._ledger(o, "deploy", t0, "ok", f"live {version} (generated)")
 
+    async def _release_hold(self, o: dict, factory: World, pid: str, res, qa: list, schemas: dict, t0: float) -> None:
+        """The gate blocked the build. Nothing unchecked is released: a hold version keeps every
+        request for a person, so the shift is still served with no action taken (no money moves).
+        A later change order rebuilds from the mold and, if it passes, replaces it blue-green."""
+        ok_ = o["okey"]
+        gate_note, n_qa = res.gate_note, len(qa)
+        version = "1.0.0-hold"
+        self._stage(ok_, "deploying", f"gate blocked ({gate_note}); releasing hold version")
+        app = HoldApp(version, gate_note)
+        await self.router.stage(pid, app)
+        await self.router.switch(pid, version)
+        self.store.set_effect(f"deploy:{pid}", pid, "deploy", {
+            "version": version, "hold": True, "gate_note": gate_note, "base_order": ok_, "world_order": ok_,
+            "mold": getattr(res, "mold", None), "qa": qa, "schemas": schemas})
+        release = self._release(o, pid, version, f"HOLD: gate blocked the generated app ({gate_note}); every "
+                                                 f"request is kept for a person and no action is taken; "
+                                                 f"{n_qa} discovery answers")
+        await factory.mark_build_complete(o["order_id"], release)
+        self.store.update_order(ok_, state="live", stage="live", note=f"hold {version}: {gate_note}", release=release)
+        self._ledger(o, "deploy", t0, "hold", f"live {version}; gate blocked: {gate_note}")
+
     async def _run_generated_change(self, o: dict, base: dict, src: dict, dep: dict, factory: World) -> None:
         oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
         t0 = time.time()
         n = self._minor[pid] = max(self._minor.get(pid, 0), int(dep["version"].split(".")[1])) + 1
         version = f"1.{n}.0"
         schemas = dep.get("schemas") or await self._schemas(src.get("world") or {})
-        res = await self._build(o, pid, version, base.get("request_text") or "", [], schemas,
+        res = await self._build(o, pid, version, base.get("request_text") or "", dep.get("qa") or [], schemas,
                                 prior_mold=dep.get("mold"), change_text=o.get("request_text") or "")
         if not res.passed:
             self._stage(ok_, "failed", f"change blocked: {res.gate_note}")
@@ -331,7 +354,7 @@ class OrderRunner:
         factory = World(w.get("mcp_url", ""), w.get("factory_token", ""))
         t0 = time.time()
         dep = self.store.get_effect(f"deploy:{pid}") or {}
-        if dep.get("generated"):
+        if dep.get("generated") or dep.get("hold"):      # a held product rebuilds on its change order
             await self._run_generated_change(o, base, src, dep, factory)
             return
 

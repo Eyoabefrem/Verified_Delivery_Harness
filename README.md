@@ -81,6 +81,9 @@ product built before the App existed into the organization (its old commits keep
 
 ## Container (linux/amd64, serves on `$PORT`)
 
+The Week 2 sandbox submission was withdrawn by the programme (no sandbox evaluation this week);
+the image is kept because it is how a client would run the harness themselves.
+
 ```powershell
 docker build --platform linux/amd64 --build-context holdouts=..\vdh-holdouts\cases -t vdh-harness .
 docker run -p 8000:8000 -e PORT=8000 -e VDH_SECRET=... vdh-harness          # front door

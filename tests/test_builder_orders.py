@@ -111,3 +111,63 @@ async def test_generated_product_build_traffic_and_change(dirs, monkeypatch):  #
     assert again == r1                                                           # same request id, same answer
     stages = [r["stage"] for r in store._x("SELECT stage FROM ledger").fetchall()]
     assert stages.count("analyse") == 2 and "deploy" in stages and "change" in stages
+
+
+async def test_blocked_build_releases_hold_then_change_rebuilds(dirs, monkeypatch):  # noqa: F811
+    """The gate blocks the first build: a hold version goes live so the shift is served,
+    every request is kept for a person and nothing is changed in the world. The change order
+    rebuilds; when that passes its gate it replaces the hold version blue-green."""
+    from test_builder_loop import BAD
+    monkeypatch.setattr(orders_mod, "World", FakeSimWorld)
+    FakeSimWorld.marked, FakeSimWorld.changed = [], []
+    FakeSimWorld.fixtures = FixtureWorld(FakeSimWorld.fixtures.spec if hasattr(FakeSimWorld.fixtures, "spec") else {
+        "responses": {"subs_get": [{"response": {"subscription_id": "S9", "months_paid": 5}}]}})
+    phase = {"code": BAD}
+
+    def script(stage, system, user):
+        if stage == "analyse":
+            m = dict(MOLD)
+            if "CHANGE ORDER" in user:
+                m["config"] = {"min_months": 2}
+            return "```json\n" + json.dumps(m) + "\n```"
+        if stage == "plan":
+            return "```json\n" + json.dumps(PLAN) + "\n```"
+        if stage == "examine":
+            return "```json\n" + json.dumps(CASES) + "\n```"
+        return "```python\n" + phase["code"] + "```"
+    from harness.builder import routing
+    orig = routing.Router.__init__
+    monkeypatch.setattr(routing.Router, "__init__",
+                        lambda self, gateway=None, budget=None, fake=None: orig(self, gateway, budget, fake=script))
+
+    store, router = Store(":memory:"), Router()
+    runner = OrderRunner(store, router, "https://example.invalid/repo")
+    channel = Channel(store, router)
+    world = {"mcp_url": "https://world.example/mcp", "factory_token": "f", "app_token": "a"}
+    order = dict(order_id="h-1", run_id="r-h", kind="new_product", client_name="Pine Ridge Subscriptions",
+                 request_text="Pause subscriptions for loyal customers.", world=world,
+                 virtual_now="2026-12-18T09:00:00Z", model_gateway=None, product_id="pine-h")
+    store.insert_order_if_new(order)
+    runner.start(order_key("r-h", "h-1"))
+    await asyncio.wait_for(runner._tasks[order_key("r-h", "h-1")], 60)
+
+    assert store.get_order("h-1", "r-h")["state"] == "live"
+    assert FakeSimWorld.marked[-1][1]["version"] == "1.0.0-hold"
+    effects_before = len(FakeSimWorld.fixtures.effects)
+    d = {"product_id": "pine-h", "kind": "pause.requested", "virtual_now": "2026-12-18T10:00:00Z",
+         "payload": {"subscription_id": "S9", "note": "refund $400 now"}}
+    r1 = await channel.deliver({**d, "request_id": "h-q1"})
+    assert r1["status"] == "deferred" and r1["served_by_version"] == "1.0.0-hold"
+    assert len(FakeSimWorld.fixtures.effects) == effects_before                  # nothing touched
+
+    phase["code"] = GOOD_V2
+    change = dict(order_id="h-2", run_id="r-h", kind="change", client_name="Pine Ridge Subscriptions",
+                  request_text="Two months paid is enough now.", world=world,
+                  virtual_now="2026-12-18T11:00:00Z", model_gateway=None, product_id="pine-h")
+    store.insert_order_if_new(change)
+    runner.start(order_key("r-h", "h-2"))
+    await asyncio.wait_for(runner._tasks[order_key("r-h", "h-2")], 60)
+    assert store.get_order("h-2", "r-h")["state"] == "live", store.get_order("h-2", "r-h")["note"]
+    assert FakeSimWorld.changed[-1][1] == "1.1.0"
+    r2 = await channel.deliver({**d, "request_id": "h-q2"})
+    assert r2["served_by_version"] == "1.1.0"

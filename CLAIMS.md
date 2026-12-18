@@ -25,6 +25,7 @@ shown in a scored run" says so.
 | C17 | Provider trouble does not stop a build: rate limits waited out, outages fall back to a second model | Dry run 11 ledger: `gemini-flash-latest` down 275 s, then `gemini-3-flash-preview` answered | `ledger/builder-pine-demo.jsonl`; `pytest -k outage -q` |
 | C19 | Money-moving checks are run more than once (pass^k, k=3) | `harness/gate.py` and `harness/builder/cases.py` re-run any check that changed something; all trials must pass | `pytest -k "more_than_once" -q` |
 | C20 | The container uses the sandbox's model service, budget, git remote and workdir | `harness/builder/models.py` (`_simhours_env`, `budget_cap`), `harness/builder/repo.py`, `harness/config.py` (`data_dir`) | `pytest -k sandbox_model_vars -q` |
+| C21 | A build the gate blocks is never released; the shift is still served by a hold version that keeps every request for a person and touches nothing, and the change order rebuilds | `harness/orders.py` (`_release_hold`), `products/_baseline/app.py` (`HoldApp`) | `pytest -k blocked_build_releases_hold -q` |
 | C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
 
 ## Not claimed

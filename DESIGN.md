@@ -82,6 +82,10 @@ outage (5xx or no answer) is waited out for up to 4 minutes, then the client swi
   (`VDH_GATE_MIN=1.0`). It **fails closed**: fewer than `VDH_MIN_HOLDOUTS` (6) usable checks means no
   release. Checks whose fixtures break the mold's data contract are dropped before the gate (counted
   in the ledger), because they test a guess, not a rule.
+- **When the gate blocks a build:** the unchecked code is never released. A hold version
+  (`1.0.0-hold`) goes live instead so the run reaches its shift: every request is answered
+  `deferred`, kept for a person, and no service is called. A change order on a held product
+  rebuilds from the mold and replaces the hold version blue-green if it passes.
 - **Money-moving checks run more than once (pass^k):** any check whose app refunded, credited,
   asked for approval (Halden) or made any change (generated) is re-run in a fresh world
   `VDH_GATE_TRIALS` times (3); it passes only if every trial passes and, for generated apps, every
