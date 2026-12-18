@@ -481,3 +481,36 @@ async def test_daily_quota_moves_to_fallback_model(monkeypatch):
     monkeypatch.setattr(c, "_openai", fake_openai)
     r = await c.complete("s", "u", max_tokens=100)
     assert r.text == "ok" and seen == ["model-a", "model-b"]
+
+
+def test_openrouter_route_uses_its_own_key(monkeypatch):
+    from harness.builder import models as m
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    cfg = m.resolve(None, "openrouter:vendor/model-x")
+    assert (cfg.provider, cfg.model, cfg.base_url, cfg.api_key) == \
+        ("openai", "vendor/model-x", "https://openrouter.ai/api/v1", "or-key")
+
+
+async def test_openrouter_cap_falls_back_to_free_model(monkeypatch):
+    """Past the per-run cap the stage moves to the fallback (free) model at once."""
+    from harness.builder import models as m
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("VDH_MODEL_PROVIDER", "gemini")
+    monkeypatch.setenv("VDH_MODEL_API_KEY", "g-key")
+    monkeypatch.setenv("VDH_MODEL_FALLBACK", "gemini:gemini-3-flash-preview")
+    monkeypatch.setenv("VDH_OPENROUTER_RUN_USD", "0.50")
+    m._OR_SPENT["run-or"] = 0.55
+    c = m.ModelClient(m.resolve(None, "openrouter:vendor/model-x"), m.RunBudget("run-or", usd=10))
+    seen = []
+    real = m.ModelClient._openai
+
+    async def fake_post(self, system, user, max_tokens):
+        seen.append((self.cfg.base_url, self.cfg.model))
+        if "openrouter" in self.cfg.base_url:
+            return await real(self, system, user, max_tokens)     # the guard raises before any request
+        return m.ModelReply("ok", "openai", self.cfg.model, 1, 1, 0.0, False)
+    monkeypatch.setattr(m.ModelClient, "_openai", fake_post)
+    r = await c.complete("s", "u", max_tokens=100)
+    assert r.text == "ok" and seen[-1] == ("https://generativelanguage.googleapis.com/v1beta/openai",
+                                           "gemini-3-flash-preview")
+    assert c.cfg.api_key == "g-key"

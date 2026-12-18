@@ -61,6 +61,11 @@ class RateLimited(ModelError):
         self.wait_s = wait_s
 
 
+class QuotaGone(ModelError):
+    """A paid key is at its spending guard (or the service says payment is required): use the
+    fallback model now, without waiting."""
+
+
 class Unavailable(ModelError):
     """The provider is down or overloaded (5xx): wait it out, then try the fallback model."""
 
@@ -182,9 +187,29 @@ ALIASES = {
 }
 
 
+_KEY_ENV = {"openrouter": "OPENROUTER_API_KEY", "gemini": "GEMINI_API_KEY", "groq": "GROQ_API_KEY",
+            "openai": "OPENAI_API_KEY"}
+
+
+def _prefixed(spec: str) -> ModelConfig | None:
+    """'openrouter:anthropic/claude-x' -> that service with its own key; None if not prefixed."""
+    pre, sep, model = spec.partition(":")
+    if not sep or pre.lower() not in ALIASES or not model:
+        return None
+    pre = pre.lower()
+    key = os.environ.get(f"VDH_{pre.upper()}_API_KEY") or os.environ.get(_KEY_ENV.get(pre, ""), "")
+    if pre == os.environ.get("VDH_MODEL_PROVIDER", "").lower():
+        key = key or os.environ.get("VDH_MODEL_API_KEY", "")
+    return ModelConfig("openai", model, ALIASES[pre], key, f"route:{pre}")
+
+
 def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
-    """The model service to use for one stage. stage_model overrides the model name."""
+    """The model service to use for one stage. stage_model overrides the model name; a
+    prefixed stage_model ('openrouter:<model>') also picks the service and its key."""
     g = gateway or {}
+    pre = _prefixed(stage_model) if stage_model and not (isinstance(g, dict) and g) else None
+    if pre:
+        return pre
     if isinstance(g, dict) and _first(g, "api_key", "key", "token"):
         models = g.get("models")
         model = stage_model or _first(g, "model", "default_model") or \
@@ -229,6 +254,43 @@ def budget_cap() -> float:
     except ValueError:
         pass
     return float(os.environ.get("VDH_BUDGET_USD", "3.0"))
+
+
+# ---- OpenRouter spending guard (a key with a small weekly allowance) -----------------
+_OR_SPENT: dict[str, float] = {}
+_OR_KEY_CACHE: dict[str, tuple[float, float | None]] = {}
+
+
+async def openrouter_left(api_key: str) -> float | None:
+    """The key's remaining allowance in USD (None when the key has no limit or it is unknown)."""
+    hit = _OR_KEY_CACHE.get(api_key)
+    if hit and time.monotonic() - hit[0] < 30:
+        return hit[1]
+    left: float | None = None
+    try:
+        async with httpx.AsyncClient(timeout=15) as c:
+            r = await c.get("https://openrouter.ai/api/v1/key", headers={"Authorization": f"Bearer {api_key}"})
+        d = (r.json() or {}).get("data") or {}
+        if d.get("limit_remaining") is not None:
+            left = float(d["limit_remaining"])
+        elif d.get("limit") is not None:
+            left = float(d["limit"]) - float(d.get("usage") or 0)
+    except Exception as e:  # noqa: BLE001  unknown: the per-run cap still applies
+        log.warning("OpenRouter key check failed: %s", e)
+    _OR_KEY_CACHE[api_key] = (time.monotonic(), left)
+    return left
+
+
+async def openrouter_guard(api_key: str, run_id: str) -> None:
+    """Refuse a call that would break the per-run cap or eat into the key's reserve."""
+    run_cap = float(os.environ.get("VDH_OPENROUTER_RUN_USD", "0.60"))
+    reserve = float(os.environ.get("VDH_OPENROUTER_RESERVE_USD", "0.30"))
+    spent = _OR_SPENT.get(run_id, 0.0)
+    if spent >= run_cap:
+        raise QuotaGone(f"OpenRouter per-run cap ${run_cap:.2f} reached (${spent:.4f})")
+    left = await openrouter_left(api_key)
+    if left is not None and left <= reserve:
+        raise QuotaGone(f"OpenRouter key down to ${left:.2f} (reserve ${reserve:.2f})")
 
 
 class RunBudget:
@@ -328,9 +390,18 @@ class ModelClient:
                 if fb and fb != self.cfg.model and not fell_back:
                     log.warning("%s down for %.0fs; falling back to %s", self.cfg.model,
                                 time.monotonic() - down_since, fb)
-                    self.cfg = replace(self.cfg, model=fb)
+                    self.cfg = _prefixed(fb) or replace(self.cfg, model=fb)
                     fell_back, down_since, outage_tries = True, 0.0, 0
                     attempt -= 1
+                    continue
+                break
+            except QuotaGone as e:            # a paid key at its guard: fall back now, never wait
+                last = e
+                fb = os.environ.get("VDH_MODEL_FALLBACK", "")
+                if fb and not fell_back and fb != f"{self.cfg.source.removeprefix('route:')}:{self.cfg.model}":
+                    log.warning("%s: %s; falling back to %s", self.cfg.model, e, fb)
+                    self.cfg = _prefixed(fb) or replace(self.cfg, model=fb)
+                    fell_back = True
                     continue
                 break
             except RateLimited as e:          # free tiers: wait for the window, it does not count as a try
@@ -342,7 +413,7 @@ class ModelClient:
                     # each Gemini model has its own quota, so move this stage to the fallback model
                     log.warning("%s quota exhausted (%s); falling back to %s", self.cfg.model,
                                 "daily" if daily else "limited >180s", fb)
-                    self.cfg = replace(self.cfg, model=fb)
+                    self.cfg = _prefixed(fb) or replace(self.cfg, model=fb)
                     fell_back = True
                     continue
                 if daily or time.monotonic() - t0 > 600:
@@ -415,6 +486,9 @@ class ModelClient:
         url = base if base.endswith("/chat/completions") else f"{base}/chat/completions"
         body = {"model": self.cfg.model, "max_tokens": max_tokens,
                 "messages": [{"role": "system", "content": system}, {"role": "user", "content": user}]}
+        if "openrouter.ai" in base:
+            await openrouter_guard(self.cfg.api_key, self.budget.run_id)
+            body["usage"] = {"include": True}     # OpenRouter reports the call's real cost
         try:
             async with httpx.AsyncClient(timeout=self.timeout_s) as c:
                 r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
@@ -427,6 +501,8 @@ class ModelClient:
             raise RateLimited(f"HTTP {r.status_code}: {r.text[:200]}", _wait_from(r))
         if r.status_code >= 500:
             raise Unavailable(f"HTTP {r.status_code}: {r.text[:200]}")
+        if r.status_code == 402:
+            raise QuotaGone(f"payment required: {r.text[:200]}")
         if r.status_code >= 400:
             raise ModelError(f"refused request HTTP {r.status_code}: {r.text[:300]}")
         data = r.json()
@@ -439,6 +515,8 @@ class ModelClient:
         cost, priced = cost_of(self.cfg.model, tin, tout)
         if "cost" in u:                       # gateways that report their own cost win
             cost, priced = float(u["cost"]), True
+        if "openrouter.ai" in base:
+            _OR_SPENT[self.budget.run_id] = _OR_SPENT.get(self.budget.run_id, 0.0) + cost
         cut = (data["choices"][0].get("finish_reason") or "") in ("length", "max_tokens")
         if cut:
             log.warning("%s reply cut off at its length limit", self.cfg.model)
