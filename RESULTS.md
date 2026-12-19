@@ -67,6 +67,14 @@ check the mold, and the examiner's checks, against it before building. On Gemini
 passed on the first attempt. Run 6 is the most important row: a gate that opens when its examiner
 fails is not a gate; it now fails closed.
 
+## Routing changes
+
+| When | Change | Reason | Measured effect |
+|---|---|---|---|
+| Dec 17 | all stages Groq (`gpt-oss-120b`, examiner `qwen3.8-27b`) → Gemini (`gemini-flash-latest`, examiner `gemini-flash-lite-latest`) | Groq free tier's 8 000 tokens/min cut replies and refused prompts (dry runs 1–8) | first Gemini build passed 16/16 on attempt 1 (run 9) |
+| Dec 17 | fallback added: `gemini-3-flash-preview` | `gemini-flash-latest` returned 503 for minutes (run 10) | run 11's analyse answered after 275 s down, on the fallback |
+| Dec 19 | examiner → `openrouter:anthropic/claude-sonnet-5.5`; fallback → `openrouter:anthropic/claude-haiku-5.5` | examiner from a different vendor than the Gemini builder; Gemini answered a one-word ping in 32.8 s; a $3/week OpenRouter key, guarded at $0.60 per run and a $0.30 reserve | probes: Sonnet 5.5 1.6 s, Haiku 5.5 1.2 s, $0.00008 for both; effect on a full build is recorded in the Larkspur ledger |
+
 **Not yet shown:** the `pine-demo` change order (1.1.0) passing its gate; a generated product
 running a scored Sim Hours shift (Friday).
 
