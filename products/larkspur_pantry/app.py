@@ -160,6 +160,31 @@ def _mentioned(lines, text):
     return hits
 
 
+NUM_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "both": 2, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6}
+
+
+def _claim_total(text, hits, line, price):
+    """What the claim is worth: one meal at its price unless the customer says more than one
+    (several meals named, 'two meals', or a stated sum that is a whole number of meals)."""
+    priced = [_price(h) for h in hits if _price(h)]
+    if len(priced) > 1:
+        return sum(priced)
+    x = text.lower()
+    m = re.search(r"\b(two|three|four|five|six|both|[2-6])\s+(?:of\s+(?:the|my)\s+)?(?:[a-z]+\s+){0,2}?"
+                  r"(meals?|dinners?|items?|portions?|dishes|boxes)\b", x)
+    qty = NUM_WORDS.get(m.group(1), 1) if m else 1
+    if qty == 1:
+        for s in re.findall(r"(?:€|eur\s?)?(\d{1,3}[.,]\d{2})\b", x):
+            c = int(round(float(s.replace(",", ".")) * 100))
+            if price and c > price and c % price == 0 and c // price <= 6:
+                qty = c // price
+                break
+    lq = _g(line, "qty", "quantity", default=None) if isinstance(line, dict) else None
+    if isinstance(lq, int) and lq >= 1 and len(hits) == 1:
+        qty = min(qty, lq) if qty > 1 and lq > 1 else qty
+    return price * qty
+
+
 def _iso_week(d):
     y, w, _ = d.isocalendar()
     return f"{y}-W{w:02d}"
@@ -250,6 +275,9 @@ def _classify(t, text):
         if any(w in kind for w in words):
             return key
     x = text.lower()
+    # a meal with a declared allergen was packed and the customer asks for their money back
+    if re.search(r"allerg", x) and re.search(r"refund|money back|charge", x) and not re.search(r"\bswap\b|instead of", x):
+        return "allergen"
     if re.search(r"\bmissing\b|wasn.?t in|was not in|not in (my|the) box|didn.?t (get|receive|come)|left out|forgot", x):
         return "missing"
     if re.search(r"spoil|spoilt|rotten|mou?ldy|gone off|went off|smell|leak|warm when|off when|expired|crushed|damaged", x):
@@ -467,12 +495,12 @@ async def _ticket(ctx):
 
     plan = {"order_id": oid, "subscription_id": sid, "kind": kind}
 
-    if kind in ("missing", "spoiled"):
+    if kind in ("missing", "spoiled", "allergen"):
         lines = _lines(order)
         hit = _mentioned(lines, text)
         prices = {_price(x) for x in lines if _price(x)}
-        line = hit[0] if len(hit) == 1 else (lines[0] if len(lines) == 1 or (lines and len(prices) == 1) else None)
-        amount = _price(line) if line else None
+        line = hit[0] if hit else (lines[0] if len(lines) == 1 or (lines and len(prices) == 1) else None)
+        amount = _claim_total(text, hit, line, _price(line)) if line and _price(line) else None
         if kind == "spoiled" and not _has_photo(t, text):
             await _reply(ctx, tid, "We're sorry the meal wasn't right. Could you reply with a photo of it? "
                                    "As soon as we have it we'll sort it out.", "ask-photo")
@@ -480,8 +508,8 @@ async def _ticket(ctx):
             return _done(ctx, tid, "handled", "spoiled item without a photo: asked for one, no money moved (A2)")
         if not line or not amount:
             return await _hand_to_person(ctx, tid, f"{kind} item: could not tell which meal or its price")
-        meal = _name(line)
-        card = kind == "missing" or CHANGE_V2
+        meal = " and ".join(_name(h) for h in hit) if len(hit) > 1 else _name(line)
+        card = kind in ("missing", "allergen") or CHANGE_V2
         plan.update(action="refund" if card else "credit", amount=amount, meal=meal,
                     reason=f"{kind} item: {meal}")
         needs = None

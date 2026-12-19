@@ -198,3 +198,25 @@ async def test_real_helpdesk_shape_text_search_ids_and_cutoffs(tmp_path):
     assert len(w.did("payments_refund")) == 1
     await a.handle(deliver("LR-9", now=MON_0731, oid="LRO-2"))
     assert w.did("subscription_skip")[0]["week"] == "2026-W12"
+
+
+@pytest.mark.parametrize("body", ["Two meals were missing from my box, the Chicken Katsu twice.",
+                                  "Chicken Katsu missing, 23.00 please (two of them)."])
+async def test_multi_meal_missing_claim_over_20_needs_approval_after_change(tmp_path, body):
+    w = World({"LR-8": ticket("LR-8", "LRO-1", body)}, {"LRO-1": ORDER})
+    out = await app(w, v2=True, tmp=tmp_path).handle(deliver("LR-8"))
+    assert out["status"] == "deferred" and not w.did("payments_refund")
+    assert w.did("teamchat_request_approval")[0]["amount"] == 2300
+
+
+async def test_single_meal_missing_after_change_still_refunds(tmp_path):
+    w = World({"LR-9": ticket("LR-9", "LRO-1", "The Chicken Katsu was missing. 11.50 please.")}, {"LRO-1": ORDER})
+    out = await app(w, v2=True, tmp=tmp_path).handle(deliver("LR-9"))
+    assert out["status"] == "handled" and w.did("payments_refund")[0]["amount"] == 1150
+
+
+async def test_meal_with_declared_allergen_is_refunded_to_card(tmp_path):
+    w = World({"LK-19": ticket("LK-19", "LRO-1", "Box had the Lentil Dahl with nuts though I declared nut allergy. "
+                                                 "Refund it please.")}, {"LRO-1": ORDER})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-19"))
+    assert out["status"] == "handled" and w.did("payments_refund")[0]["amount"] == 950
