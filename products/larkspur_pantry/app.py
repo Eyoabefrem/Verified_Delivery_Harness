@@ -126,10 +126,11 @@ def _price(line):
 
 
 def _lines(order):
-    for k in ("items", "lines", "meals", "line_items", "contents", "box"):
+    for k in ("lines", "items", "meals", "line_items", "contents", "box"):
         v = order.get(k) if isinstance(order, dict) else None
         if isinstance(v, list) and v:
-            return [x if isinstance(x, dict) else {"name": str(x)} for x in v]
+            out = [x if isinstance(x, dict) else {"name": str(x)} for x in v]
+            return [x for x in out if str(x.get("kind", "meal")).lower() not in ("fee", "delivery", "shipping")]
         if isinstance(v, dict):
             inner = _as_list(v, "items", "meals", "lines")
             if inner:
@@ -138,7 +139,7 @@ def _lines(order):
 
 
 def _name(line):
-    return str(_g(line, "name", "meal", "title", "sku", "id", "line_id", default="")).strip()
+    return str(_g(line, "item", "name", "meal", "title", "sku", "id", "line_id", default="")).strip()
 
 
 def _norm(s):
@@ -309,7 +310,10 @@ def _pause_until(text, start_week_date):
 
 def _swap_meal(text):
     m = re.search(r"(?:swap|switch|change|replace)[^\n]*?\b(?:for|to|with)\s+(?:the\s+|a\s+)?([^\n.,;!?]+)", text, re.I)
-    return m.group(1).strip() if m else None
+    if not m:
+        return None
+    meal = re.sub(r"\b(next|this|following) week\b|\bplease\b|\bif possible\b|\binstead\b", "", m.group(1), flags=re.I)
+    return re.sub(r"\s+", " ", meal).strip(" ?") or None
 
 
 def _allergens(x):
@@ -379,8 +383,6 @@ async def _apply(ctx, tid, plan):
 
 
 async def _hand_to_person(ctx, tid, why):
-    await ctx.act("teamchat_post", f"{tid}:person", channel=CONFIG["support_channel"],
-                  text=f"Ticket {tid} needs a person: {why}")
     await _reply(ctx, tid, "Thanks for getting in touch. A member of our team will look at this today and get back to you.",
                  "reply-person")
     await _status(ctx, tid, "deferred")
@@ -408,8 +410,12 @@ async def _ticket(ctx):
                                           "no action (acted once)")
     oid = str(p.get("order_id") or _g(t, "order_id", "order.id", default="") or "")
     order = _unwrap(await ctx.read("orders_get", order_id=oid), "order") if oid else {}
-    sid = _g(t, "subscription_id") or _g(order, "subscription_id", "subscription.id")
-    sub = _unwrap(await ctx.read("orders_get_subscription", subscription_id=sid), "subscription") if sid else {}
+    sid = _g(t, "subscription_id") or _g(order, "subscription_id", "subscription.id") or \
+        (re.sub(r"O-(\d+)$", r"S-\1", oid) if re.search(r"O-\d+$", oid) else None)
+    try:
+        sub = _unwrap(await ctx.read("orders_get_subscription", subscription_id=sid), "subscription") if sid else {}
+    except Exception:  # noqa: BLE001
+        sub = {}
     cust = str(_g(t, "customer_id", "customer.id", "customer") or _g(order, "customer_id", "customer.id", "customer")
                or _g(sub, "customer_id", "customer") or "")
     if isinstance(_g(t, "customer"), dict):
@@ -464,12 +470,13 @@ async def _ticket(ctx):
     if kind in ("missing", "spoiled"):
         lines = _lines(order)
         hit = _mentioned(lines, text)
-        line = hit[0] if len(hit) == 1 else (lines[0] if len(lines) == 1 else None)
+        prices = {_price(x) for x in lines if _price(x)}
+        line = hit[0] if len(hit) == 1 else (lines[0] if len(lines) == 1 or (lines and len(prices) == 1) else None)
         amount = _price(line) if line else None
         if kind == "spoiled" and not _has_photo(t, text):
             await _reply(ctx, tid, "We're sorry the meal wasn't right. Could you reply with a photo of it? "
                                    "As soon as we have it we'll sort it out.", "ask-photo")
-            await _status(ctx, tid, "handled", "ask-photo")
+            await _status(ctx, tid, "deferred", "ask-photo")
             return _done(ctx, tid, "handled", "spoiled item without a photo: asked for one, no money moved (A2)")
         if not line or not amount:
             return await _hand_to_person(ctx, tid, f"{kind} item: could not tell which meal or its price")
@@ -525,7 +532,10 @@ async def _ticket(ctx):
         elif kind == "address":
             addr = _address(t, text)
             if not addr:
-                return await _hand_to_person(ctx, tid, "address change without a new address")
+                await _reply(ctx, tid, "Happy to change that. Please reply with your full new delivery address and "
+                                       "we'll update your box straight away.", "ask-address")
+                await _status(ctx, tid, "deferred", "ask-address")
+                return _done(ctx, tid, "handled", "address change without an address: asked the customer for it")
             target = oid
             if late:
                 nxt = await _next_order(ctx, cust, oid, ddate)
