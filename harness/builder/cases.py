@@ -81,7 +81,7 @@ class FixtureWorld:
         self._idem: dict[tuple[str, str], Any] = {}
 
     def _is_read(self, tool: str) -> bool:
-        return tool in self.read_tools or (not self.read_tools and is_read_tool(tool))
+        return tool in self.read_tools or is_read_tool(tool)   # an examiner list may be partial
 
     async def call(self, tool: str, args: dict) -> Any:
         self.calls.append({"tool": tool, "args": dict(args)})
