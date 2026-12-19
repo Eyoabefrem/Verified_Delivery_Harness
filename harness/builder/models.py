@@ -232,11 +232,11 @@ def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
     if prov == "fake":
         return ModelConfig("fake", stage_model or "fake", source="fake")
     key = os.environ.get("VDH_MODEL_API_KEY") or \
-        (os.environ.get("ANTHROPIC_API_KEY", "") if prov == "anthropic" else "")
+        (os.environ.get("ANTHROPIC_API_KEY", "") if prov == "anthropic" else os.environ.get(_KEY_ENV.get(prov, ""), ""))
     model = stage_model or os.environ.get("VDH_MODEL") or ("claude-opus-5-5" if prov == "anthropic" else "")
     base = os.environ.get("VDH_MODEL_BASE_URL", "")
     if prov != "anthropic":
-        base = base or ALIASES.get(prov, "")
+        base = base or os.environ.get(f"{prov.upper()}_BASE_URL", "") or ALIASES.get(prov, "")
         prov = "openai"                        # every other service speaks the OpenAI API
     return ModelConfig(prov, model, base, key, "env")
 
