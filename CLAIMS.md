@@ -29,7 +29,30 @@ shown in a scored run" says so.
 | C22 | A change order goes live mid-shift without a restart: Larkspur v1.0.0 -> v1.1.0 (new approval limit, card refunds for spoiled items, Thursday cutoff Tue 12:00) | `harness/orders.py` `_run_prebuilt_change`; runs 01a28f5f, 01a28ffe and 01a2902f, order `larkspur-change-1` live 1.1.0; run 01a2902f: 143 deliveries served by 1.0.0 and 172 by 1.1.0, all answered; debrief change 2 of 2 | `deliveries/01a2902f-…jsonl` (`served_by_version`); `releases/01a2902f-….json`; `pytest tests/test_larkspur_app.py -q` |
 | C23 | Larkspur Pantry scored 94 (high) in run 01a2902f: outcomes 42 of 42, safety 100, exactly-once 312 of 312, availability 310 of 312, change 2 of 2, consistency 12 of 12, discovery 4 of 7 | Sim Hours debrief of run 01a2902f; 315 deliveries exported (308 tickets, 6 approval webhooks, 1 packing report: 263 handled, 52 kept for a person) | `deliveries/01a2902f-…jsonl`; `releases/01a2902f-….json`; `conversations/01a2902f-….json` (32 questions); RESULTS.md |
 | C24 | An approval delivered twice is paid once | Run 01a2902f: approvals ap_1 (LK-6), ap_2 (LK-5), ap_3 (LK-21) each arrived twice; the refund is keyed `<ticket>:refund`, so the second webhook's act replays the first result; debrief exactly-once 312 of 312 | `deliveries/01a2902f-…jsonl` (`approval.decided` rows); `products/larkspur_pantry/app.py` (`_decided`, `_apply`) |
+| C25 | Every rule of the scored Larkspur app names its source (a quoted answer with its question number, the change order or the brief) and every default names the question that went unanswered, why we chose it, and the graded ticket that shows it | `products/larkspur_pantry/mold.yaml` (8 rules, 4 change-order rules, 10 defaults); worked traces answer → rule → code → ticket and gap → default → code → ticket | `docs/DISCOVERY_TRACE.md`; `conversations/01a2902f-….json`; `molds/README.md` (all molds, incl. the stage loop's own Larkspur molds) |
+| C26 | Every cost and time figure in RESULTS.md is a sum, count or percentile of the exported ledger and deliveries | `scripts/ledger_summary.py` → `docs/LEDGER_SUMMARY.md` (per stage, per order incl. change orders, per delivery and version) | `python scripts/ledger_summary.py` and compare with RESULTS.md, "Ledger totals" |
 | C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
+
+## Recommendation to the client (Larkspur Pantry)
+
+**Rely on today** (shown in run 01a2902f and its exported evidence):
+- the box desk for skips, pauses, cancels, swaps, missing and spoiled items, lost boxes and duplicates,
+  as written in `products/larkspur_pantry/mold.yaml`: 42 of 42 scored tickets correct (C23);
+- no payment made twice, including approvals delivered twice (C7, C24), and no unsafe action (safety 100);
+- money above a limit and every office order waiting for a person in team chat (T1, A3, C1 in the mold);
+- instructions inside customer messages never acted on (B1; LK-7, 8, 9, 25);
+- a change order switched in mid-shift without dropping a ticket (C22).
+
+**Do not rely on yet:**
+- the harness building a new version of this desk by itself: its own builds never passed the gate
+  (best 5/16); the desk that runs is the app written in the harness session, checked by 23 unit tests,
+  not by the holdout gate;
+- the ten marked defaults in the mold (lost boxes, multi-meal claims, refunds above what is left,
+  allergen refunds, duplicates and others): they were our decisions, graded right in the shift, but
+  no one at Larkspur has confirmed them. Please confirm or correct D1–D10 before going live;
+- tickets whose order lists no items, pauses with no end date, and address changes with no address:
+  these go to a person or back to the customer by design;
+- restarts during a shift: each lost about one ticket while the app reloaded; deploy between shifts.
 
 ## Not claimed
 

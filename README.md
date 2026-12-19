@@ -20,6 +20,10 @@ Two ways a product gets built:
 | [RELEASES.md](RELEASES.md) | What was released, when, from which commit, and what changed |
 | [RESULTS.md](RESULTS.md) | Sim Hours runs, dry runs, mutation testing, and what went wrong |
 | [docs/MUTATION.md](docs/MUTATION.md) | The mutation record: 13 of 15 planted bugs caught |
+| [docs/CHECKS.md](docs/CHECKS.md) | Where the checks live, who writes them, which rules each covers, the gate's records |
+| [docs/DISCOVERY_TRACE.md](docs/DISCOVERY_TRACE.md) | A client answer traced to a rule, and a gap to a default, through the code to a graded ticket |
+| [docs/LEDGER_SUMMARY.md](docs/LEDGER_SUMMARY.md) | Ledger and delivery totals per stage, per change order and per delivery (`scripts/ledger_summary.py`) |
+| [molds/](molds) | Every product's mold, with sources and marked defaults |
 
 Evidence folders: [`ledger/`](ledger) (every stage run), [`deliveries/`](deliveries) (every deliver call
 and the version that served it), [`releases/`](releases) (release records), [`conversations/`](conversations)

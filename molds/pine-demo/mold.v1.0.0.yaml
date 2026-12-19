@@ -1,0 +1,124 @@
+product: pine-ridge-pause
+summary: Pine Ridge Pause automates customer subscription pause requests received
+  from the help desk. It verifies payment history, pausing eligible subscriptions
+  for one month while routing newer customers and system exceptions to the support
+  team.
+delivery_kinds:
+- kind: pause_request
+  what: A customer request received from the help desk to pause their Pine Ridge coffee
+    subscription
+  payload_fields:
+  - subscription_id
+  expected_status: handled
+rules:
+- id: R1
+  text: If a pause_request for a subscription_id matches an already-completed delivery,
+    return the prior result from memory without calling subs_pause or desk_hand_off
+    again, status handled.
+  source: 'request: A request repeated under a new id must not pause twice.'
+- id: R2
+  text: When a pause_request arrives, fetch subscription details via subs_get; if
+    paid_months is greater than or equal to config.min_paid_months (3), call subs_pause
+    with months set to config.pause_duration_months (1), status handled.
+  source: 'ana: Anyone with at least three paid months. Newer customers go to the
+    team.'
+- id: R3
+  text: When subs_get returns paid_months strictly less than config.min_paid_months
+    (3), call desk_hand_off with the subscription_id and reason config.hand_off_reason_ineligible
+    (D1), status handled (D3).
+  source: 'ana: Newer customers go to the team.'
+- id: R4
+  text: If subs_get or subs_pause fails after all harness retries, call desk_hand_off
+    with the subscription_id and reason config.hand_off_reason_error (D2), status
+    deferred.
+  source: 'default: Unresolved downstream failures must be handed to human agents
+    without dropping the request'
+- id: R5
+  text: If desk_hand_off fails after all harness retries, terminate delivery without
+    further tool calls, status deferred.
+  source: 'default: When escalation tool fails, delivery must remain deferred for
+    system recovery'
+config:
+  min_paid_months: 3
+  pause_duration_months: 1
+  hand_off_reason_ineligible: fewer_than_three_paid_months
+  hand_off_reason_error: subscription_service_unavailable
+services:
+- tool: subs_get
+  reads_or_changes: reads
+  use: Fetches subscription details including total paid months
+- tool: subs_pause
+  reads_or_changes: changes
+  use: Pauses the customer subscription for a specified number of months
+- tool: desk_hand_off
+  reads_or_changes: changes
+  use: Transfers the pause request to the help desk team with a specific reason
+data:
+  subs_get:
+    returns:
+      paid_months: integer, the total count of paid months on the subscription
+      status: string, current status of the subscription
+    source: default
+payloads:
+  pause_request:
+    subscription_id: string, unique identifier of the subscription to pause
+hand_to_person:
+- Customer has fewer than 3 paid months -> desk_hand_off(subscription_id, reason)
+  -> handled
+- subs_get or subs_pause fails persistently after retries -> desk_hand_off(subscription_id,
+  reason) -> deferred
+- desk_hand_off fails persistently after retries -> no tool -> deferred
+decisions:
+- id: D1
+  question: What reason code should be passed to desk_hand_off when a customer has
+    fewer than 3 paid months?
+  decision: fewer_than_three_paid_months
+  source: default
+  why: Provides an explicit, actionable explanation for desk agents reviewing newer
+    customer requests.
+- id: D2
+  question: What reason code should be passed to desk_hand_off when subscription service
+    calls fail persistently?
+  decision: subscription_service_unavailable
+  source: default
+  why: Informs the desk team that technical failure prevented automated pausing.
+- id: D3
+  question: What delivery status should be returned when an ineligible customer is
+    handed off to desk staff?
+  decision: handled
+  source: default
+  why: The automated policy check completed successfully and the request was cleanly
+    routed to staff per specification.
+examples:
+- id: E1
+  situation: Pause request for subscription 'sub-101' which has 4 paid months
+  expected: subs_get('sub-101') returns paid_months=4, then subs_pause('sub-101',
+    1) is called, status handled
+  rules:
+  - R2
+- id: E2
+  situation: Pause request for subscription 'sub-202' which has 2 paid months
+  expected: subs_get('sub-202') returns paid_months=2, then desk_hand_off('sub-202',
+    'fewer_than_three_paid_months') is called, status handled
+  rules:
+  - R3
+- id: E3
+  situation: Pause request for subscription 'sub-101' is re-sent under a new request
+    ID after previously succeeding
+  expected: App returns prior handled outcome from memory without calling subs_pause
+    or subs_get, status handled
+  rules:
+  - R1
+- id: E4
+  situation: Pause request for subscription 'sub-303' encounters persistent 503 errors
+    on subs_get
+  expected: desk_hand_off('sub-303', 'subscription_service_unavailable') is called,
+    status deferred
+  rules:
+  - R4
+success:
+- Subscriptions with at least 3 paid months are automatically paused for exactly 1
+  month without manual intervention
+- Subscriptions with fewer than 3 paid months are reliably routed to the desk team
+- Duplicate requests under new IDs never cause a subscription to be paused twice
+mold_version: 1.0.0

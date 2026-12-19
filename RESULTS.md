@@ -89,6 +89,24 @@ Haiku 5.5 $0.09, gpt-5.4-mini $0.07; Gemini rows are free-tier and unpriced); ru
 (the ledger's `discover` rows have model `none`). Sim Hours left cost unmeasured in the scored runs
 ("the run used no model gateway").
 
+**Ledger totals, per stage, per change and per delivery** (all from `docs/LEDGER_SUMMARY.md`, generated
+by `python scripts/ledger_summary.py` from `ledger/` and `deliveries/`; re-run it to check every figure here):
+
+| Figure | Value | Row in the summary |
+|---|---|---|
+| Run 01a28daa, analyse (3 runs, Sonnet 5.5) | $0.3281, 308.1 s | `ledger/01a28daa…` analyse |
+| Run 01a28daa, implement (6 runs, 2 cut off) | $0.7644, 401.5 s | implement |
+| Run 01a28daa, examine (2 runs, gpt-5.4-mini) | $0.0877, 67.4 s | examine |
+| Run 01a28daa, total | **$1.1893**, 22 stage runs | all |
+| Run 01a28ef4, new product / change order | $0.6915 (27 stage runs) / **$0.1288** (10 stage runs) | per-order table |
+| Run 01a28ef4, examine (4 runs; 1 cut off) | $0.1046, 744.4 s | examine |
+| Run 01a28ef4, total | **$0.8203**, 37 stage runs | all |
+| Runs 01a28f5f / 01a28ffe / 01a2902f, change order deployed | 16.8 s / 21.6 s / 16.0 s, $0 | per-order table, `larkspur-change-1` |
+| Run 01a2902f, answer time per delivery | p50 **5.1 s**, p95 24.6 s, max 62.4 s (143 by 1.0.0, 172 by 1.1.0) | `deliveries/01a2902f…` |
+| Run 01a28ffe, answer time per delivery | p50 4.9 s, max 49.3 s | `deliveries/01a28ffe…` |
+| Halden run 3, answer time per delivery | p50 5.7 s, max 37.4 s (run 2: max 133.1 s, the reason for the deadline fix) | `deliveries/halden-run3`, `halden-run2` |
+| `pine-demo` builder dry runs | 78 stage runs, $0 (free tiers, unpriced), 1692.0 s | `ledger/builder-pine-demo` |
+
 Run 7 (01a2902f) per-measure debrief: outcomes 42 of 42, safety 100, exactly-once 312 of 312,
 availability 310 of 312 (two Sim Hours-side timeouts, LM-10 and LM-11), change 2 of 2, consistency
 12 of 12, discovery 4 of 7 (32 questions). Run 6 (01a28ffe): outcomes 36 of 42 (LK-1, 4, 5, 6, 14 answered
