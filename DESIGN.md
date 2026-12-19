@@ -41,7 +41,7 @@ transcript is in `conversations/`.
 ### 3. A home per product
 
 Each generated product gets its own git repository (`harness/builder/repo.py`), created by the
-harness under its own identity (`vdh-harness[bot]`). Each stage commits; every message names its
+harness under its own identity (`vdh-harness-eyoab[bot]`). Each stage commits; every message names its
 issue and its run: `#9 implement: app v1.0.0 attempt 1 [run cli] [order cli-order]`. Issues are
 GitHub issues when `VDH_GITHUB_TOKEN`/`VDH_GITHUB_REPO` are set, otherwise `issues/NNN.md` in the
 product repo. A product repo holds its mold, plan, conversations, every app version and its ledger;
