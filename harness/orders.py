@@ -32,7 +32,7 @@ from .builder.models import RunBudget
 from .discovery import discover
 from .router import Router
 from .store import Store
-from .world import World
+from .world import World, describe_error
 
 log = logging.getLogger("vdh.orders")
 ROOT = Path(__file__).resolve().parent.parent
@@ -124,7 +124,7 @@ class OrderRunner:
                 await self._run_new(o)
         except Exception as e:  # surface in order_status, never crash the server
             log.exception("order %s failed", order_id)
-            self._stage(o["okey"], "failed", f"{type(e).__name__}: {e}"[:300])
+            self._stage(o["okey"], "failed", describe_error(e)[:300])
             self._ledger(o, "pipeline", time.time(), "failed", str(e))
 
     # ------------------------------------------------------------ helpers --

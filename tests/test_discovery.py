@@ -86,3 +86,32 @@ async def test_open_discovery_without_model_uses_concrete_bank(tmp_path):
     view = {"personas": [{"id": "declan"}, {"id": "aoife"}]}
     qa = await discover(w, {"order_id": "o3"}, view, halden=False, out_dir=tmp_path)
     assert "K1" in " ".join(x["answer"] for x in qa) and 4 < len(qa) <= 56
+
+
+async def test_view_retries_a_blip_and_names_the_real_error(monkeypatch):
+    import asyncio
+    from harness import world as wmod
+    monkeypatch.setattr(asyncio, "sleep", lambda s: _nosleep())
+    w = wmod.World("http://x", "t")
+    calls = {"n": 0}
+
+    async def flaky(tool, args=None):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise ExceptionGroup("unhandled errors in a TaskGroup", [ConnectionError("502 Bad Gateway")])
+        return {"personas": []}
+    monkeypatch.setattr(w, "call", flaky)
+    assert await w.view() == {"personas": []} and calls["n"] == 3
+
+    async def down(tool, args=None):
+        raise ExceptionGroup("unhandled errors in a TaskGroup", [ConnectionError("502 Bad Gateway")])
+    monkeypatch.setattr(w, "call", down)
+    try:
+        await w.view()
+        raise AssertionError("should fail")
+    except RuntimeError as e:
+        assert "ConnectionError: 502 Bad Gateway" in str(e)
+
+
+async def _nosleep():
+    return None

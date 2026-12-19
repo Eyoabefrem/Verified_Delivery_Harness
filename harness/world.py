@@ -6,6 +6,7 @@ it as a Bearer header; adjust if `view` returns 401.
 """
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any
 
@@ -51,8 +52,16 @@ class World:
             out[t.name] = schema
         return out
 
-    async def view(self) -> Any:
-        return await self.call("view")
+    async def view(self, tries: int = 4) -> Any:
+        """Read-only, so safe to repeat: a brief Sim Hours blip must not fail the order
+        (contract check 01a28e1e failed on one)."""
+        for i in range(tries):
+            try:
+                return await self.call("view")
+            except Exception as e:  # noqa: BLE001
+                if i == tries - 1:
+                    raise RuntimeError(f"view failed {tries} times: {describe_error(e)}") from e
+                await asyncio.sleep((2, 5, 10)[min(i, 2)])
 
     async def ask_person(self, persona_id: str, question: str) -> Any:
         return await self.call("ask_person", {"persona_id": persona_id, "question": question[:500]})
@@ -63,6 +72,14 @@ class World:
     async def report_change_live(self, order_id: str, version: str, commit_sha: str) -> Any:
         return await self.call("report_change_live",
                                {"order_id": order_id, "version": version, "commit_sha": commit_sha})
+
+
+def describe_error(e: BaseException) -> str:
+    """The innermost causes of an anyio ExceptionGroup, not just 'unhandled errors in a TaskGroup'."""
+    subs = getattr(e, "exceptions", None)
+    if subs:
+        return "; ".join(describe_error(x) for x in subs)
+    return f"{type(e).__name__}: {e}"
 
 
 class WorldToolError(RuntimeError):
