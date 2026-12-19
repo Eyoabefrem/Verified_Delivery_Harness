@@ -107,6 +107,11 @@ ROLE_BANK = {
         "Which tickets must always go to a person rather than be answered automatically?",
         "When we need more information from a customer, what do we reply and what status does the ticket get?",
         "A customer quotes our policy page and it disagrees with what you told me. Which one wins?",
+        "How quickly must a ticket be answered, and what does 'sorted the same day' mean for a late ticket?",
+        "How should our replies to customers be worded and signed?",
+        "What do we do with a complaint that names no order or no item?",
+        "A customer writes in on Sunday evening about Monday's delivery. What do we check first?",
+        "What should a reply say when we refuse a request?",
     ],
     "account": [
         "Above what amount does a refund or credit need someone's approval, and where do we ask for it?",
@@ -115,6 +120,10 @@ ROLE_BANK = {
         "A refund settlement or approval webhook arrives twice. What should happen?",
         "Does a missing-item refund ever need approval, and how do we price two or three missing meals?",
         "How do we refund a box that never arrived, and does the delivery fee come back too?",
+        "What do we do when the payments system is slow or down while we are refunding?",
+        "An approval in team chat is answered twice, or answered both yes and no. Which decision counts?",
+        "Why did refunds and store credit go up this month, and what should we do differently?",
+        "Does store credit expire, and can it be turned into a card refund later?",
     ],
     "kitchen": [
         "A meal containing an allergen the customer declared was packed by mistake and they want a refund. "
@@ -123,6 +132,10 @@ ROLE_BANK = {
         "The 'Changing your box' page says 48 hours. Is that still right?",
         "What must the Monday 09:00 packing report contain?",
         "Which meal swaps can never be made?",
+        "Which days do you pack and deliver, and can a customer move their box to another day?",
+        "When a meal is out of stock, what do we substitute and do we tell the customer?",
+        "What goes in a standard box, and which extras can be added or removed?",
+        "Late changes to the Monday packing list: who tells the kitchen, and how?",
     ],
     "manager": [
         "An office box never arrived and they want a full refund of over 300 euro. Who approves it, and where?",
@@ -383,4 +396,14 @@ async def _discover_open(world: World, order: dict, view, out_dir: Path,
                 await ask(pid, q, "follow-up")
         except Exception as e:  # noqa: BLE001
             log.warning("discovery follow-ups failed: %s", e)
+    # 4. whatever budget is left (the model may be unavailable): the rest of the role
+    # questions, then the general bank, spread over the people
+    if budget["left"] > 0:
+        rest = [(pid, q) for pid in ids for q in plan.get(pid, [])]
+        rest += [(ids[j % len(ids)], q) for j, q in enumerate(FALLBACK_BANK)] if ids else []
+        for pid, q in rest:
+            if budget["left"] <= 0:
+                break
+            if (pid, q) not in {(x["persona"], x["question"]) for x in qa}:
+                await ask(pid, q, "more")
     return _save(order, view, qa, out_dir)
