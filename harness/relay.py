@@ -185,7 +185,10 @@ class Relay:
                         log.info("poller %d connected to %s", n, self.url)
                         backoff = 1.0
                         while True:
-                            res = _result(await s.call_tool("endpoint_inbox_next", {"wait_s": 20}))
+                            # a connection the server dropped can hang a call forever (seen in a
+                            # live run: socket in CLOSE_WAIT, pollers silent); cap it and reconnect
+                            res = _result(await asyncio.wait_for(
+                                s.call_tool("endpoint_inbox_next", {"wait_s": 20}), POLL_CAP_S))
                             item = res.get("item") if isinstance(res, dict) else None
                             if not item:
                                 continue
@@ -198,13 +201,16 @@ class Relay:
                             t = asyncio.create_task(self.handle(s, item))
                             self.tasks.add(t)
                             t.add_done_callback(self.tasks.discard)
-                            await s.call_tool("endpoint_inbox_ack", {"message_id": mid})
+                            await asyncio.wait_for(s.call_tool("endpoint_inbox_ack", {"message_id": mid}), 30)
             except asyncio.CancelledError:
                 raise
-            except Exception as e:  # noqa: BLE001
-                log.warning("poller %d disconnected: %s; retrying in %.0fs", n, e, backoff)
+            except Exception as e:  # noqa: BLE001  (TimeoutError included: a dead connection)
+                log.warning("poller %d disconnected: %s; retrying in %.0fs", n, type(e).__name__ + ": " + str(e)[:120], backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 2, 30)
+
+
+POLL_CAP_S = 45.0       # endpoint_inbox_next waits at most 20 s on the server
 
 
 def _result(res) -> Any:
