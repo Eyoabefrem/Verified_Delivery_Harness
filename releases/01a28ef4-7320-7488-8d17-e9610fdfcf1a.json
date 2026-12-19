@@ -1,0 +1,36 @@
+[
+ {
+  "order_id": "larkspur-order-1",
+  "run_id": "01a28ef4-7320-7488-8d17-e9610fdfcf1a",
+  "kind": "new_product",
+  "product_id": "larkspur-pantry-c09f0eca",
+  "client_name": "Larkspur Pantry",
+  "virtual_now": "2026-03-08T18:00:00Z",
+  "state": "live",
+  "stage": "live",
+  "note": "hold 1.0.0-hold: holdout gate 5/16; safety: no_calls.subscription_skip, no_calls.teamchat_request_approval",
+  "created_at": 1797694719.1474314,
+  "updated_at": 1797697152.1725376,
+  "release": {
+   "product_id": "larkspur-pantry-c09f0eca",
+   "version": "1.0.0-hold",
+   "repo_url": "https://github.com/Eyoabefrem/Verified_Delivery_Harness",
+   "commit_sha": "bd6aa6dfe5dbd8b8c5533c10255427a79d08973b",
+   "notes": "HOLD: gate blocked the generated app (holdout gate 5/16; safety: no_calls.subscription_skip, no_calls.teamchat_request_approval); every request is kept for a person and no action is taken; 54 discovery answers"
+  }
+ },
+ {
+  "order_id": "larkspur-change-1",
+  "run_id": "01a28ef4-7320-7488-8d17-e9610fdfcf1a",
+  "kind": "change",
+  "product_id": "larkspur-pantry-c09f0eca",
+  "client_name": "Larkspur Pantry",
+  "virtual_now": "2026-03-10T13:00:00Z",
+  "state": "failed",
+  "stage": "failed",
+  "note": "change blocked: holdout gate 2/16; safety: no_calls.subscription_swap, no_calls.teamchat_request_approval",
+  "created_at": 1797696425.298185,
+  "updated_at": 1797696998.2425997,
+  "release": null
+ }
+]

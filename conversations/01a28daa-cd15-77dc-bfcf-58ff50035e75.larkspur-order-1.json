@@ -1,0 +1,399 @@
+{
+ "order_id": "larkspur-order-1",
+ "run_id": "01a28daa-cd15-77dc-bfcf-58ff50035e75",
+ "client": "Larkspur Pantry",
+ "qa": [
+  {
+   "persona": "roisin",
+   "topic": "opener",
+   "question": "Which customer requests or jobs land on your desk, and which ones go wrong most often?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701745.1005828
+  },
+  {
+   "persona": "declan",
+   "topic": "opener",
+   "question": "What do you need this box desk to get right for your team every single time?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701746.0907605
+  },
+  {
+   "persona": "aoife",
+   "topic": "opener",
+   "question": "Tell me about the last ticket or job that caused trouble for you, and what should have happened.",
+   "answer": "At 09:00: Refunds and store credit both went up this month in the accounts.",
+   "at": 1797701747.080757
+  },
+  {
+   "persona": "tomas",
+   "topic": "opener",
+   "question": "Which decisions in your area must a person make rather than the software, and above what amount or in what case?",
+   "answer": "I look after our office customers. What would you like to know?",
+   "at": 1797701748.3594215
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "What is the exact Euro threshold for an office order refund that requires your personal digital signature instead of an automated approval?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701771.5086381
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "At exactly what time on Monday morning must the final packing report be generated to meet the 09:00 shipping deadline?",
+   "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+   "at": 1797701771.5086381
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "What is the maximum Euro amount for a 'Spoiled Item' refund that can be settled via the payments tool without an audit trail note?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701773.939588
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "At what exact hour on Sunday is the absolute cutoff for a customer to change their Monday delivery address in the system?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701773.9565353
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "If the 'Kale Salad' ingredient is out of stock, which specific item is the designated secondary substitute for all standard boxes?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701776.729788
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "For an office customer ordering 20 or more boxes, what is the specific percentage discount applied to the 'Bulk Shipping' fee?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701776.7848086
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "After exactly how many days does 'Service Recovery' store credit expire if the customer does not apply it to a new order?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701779.4925873
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "If a customer wants to swap a 'Harvest Bowl' for a 'Salmon Salad' after the Sunday 18:00 cutoff, who has the final authority to manually override that change?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701779.6893153
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "Does the kitchen require a separate 'Fragile' label to be printed for boxes containing glass-bottled kombucha?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701781.5209467
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "Are office customers billed on the 1st of the month or exactly 30 days after their first 'Box Desk' delivery?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701781.5405734
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "If a customer is charged for a 'Meal Swap' they canceled before the cutoff, what is the specific GL code used to record the reversal?",
+   "answer": "Most refunds are a single missing meal, about twelve euro.",
+   "at": 1797701783.3417842
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "How many consecutive weeks is a customer permitted to pause their subscription before the system triggers an automatic cancellation notification?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701783.3782983
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "If an order is canceled at 19:00 on Sunday, what is the specific SKU code for the cancellation label that must be applied to the physical box?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701785.5601757
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "For an office delivery to a 'Dock B' location, which specific text field in the orders tool is used for these internal routing instructions?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701785.5611908
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "When a customer receives 4 out of 5 items, is the refund calculated as a flat 20% of the box price or based on the individual SKU price?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701787.3571804
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "When a customer reports a missing 'Cold Press Juice', what is the exact Euro amount of store credit issued without needing a manager's approval?",
+   "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+   "at": 1797701787.3870323
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "If an office-specific 'Premium Fruit Basket' is missing an item, do you or Róisín decide whether to send a physical replacement or issue a credit?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701790.0345762
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "How many total 'Vegan Meal' swaps can the kitchen accommodate for a single Monday morning production run?",
+   "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+   "at": 1797701790.0345762
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "For a failed credit card payment on a Sunday subscription renewal, how many automated retry attempts does the payment tool make before pausing the account?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701791.5900257
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "Does a customer need to upload a digital photo of a 'Spoiled Chicken Breast' for a refund to be processed, or is a text description sufficient?",
+   "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+   "at": 1797701791.6223485
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "What is the specific documentation type, such as a VAT exemption cert, required in the customer profile to remove tax from an office invoice?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701793.2430174
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "Which specific database table in the kitchen tool must be updated to reflect that 50 units of 'Organic Spinach' were spoiled upon arrival?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701793.2430174
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "Which specific webhook event ID confirms that a refund has been successfully settled by the external payment processor?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701795.1062307
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "If a customer cancels their subscription at 21:00 on Sunday, what is the specific status code the order must show to prevent it being packed?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701795.1250613
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "What is the maximum weight in kilograms allowed for a 'Family Size' box before it requires a heavy-parcel sticker?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701797.0071075
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "If an office manager wants to swap 15 meals for a Wednesday delivery, what is the cutoff time on Tuesday for that specific request?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701797.0071075
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "Are 'Spoiled Item' refunds processed as a gross amount including VAT, or is the VAT portion handled separately in the accounts ledger?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701797.8533623
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "What is the maximum number of missing items allowed in a single order before the ticket must be escalated from a standard agent to you?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701797.8533623
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "For accounts requiring a Purchase Order number, does the subscription tool require a PDF upload or just a 12-digit alphanumeric string?",
+   "answer": "At 09:00: Subscription numbers grew again after the spring menu went out.",
+   "at": 1797701798.5244942
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "Where in the orders schema is the exact field located that stores customer-requested 'No Onion' kitchen notes?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797701798.5390236
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "What is the specific character limit for a 'One-Time Adjustment' discount code generated for a late delivery?",
+   "answer": "Ask me about refunds, credits or invoices.",
+   "at": 1797701799.1096265
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "For a ticket regarding a 'Cracked Glass Jar', which specific tag must be applied in the helpdesk to alert the packaging team?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701799.1253738
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "If an office account is 14 days overdue, who is the specific individual tasked with manually suspending their 'Box Desk' access?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701799.412955
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "For customers paying via bank transfer, what is the exact minimum balance required in the subscription tool to trigger a box release?",
+   "answer": "Ask me about refunds, credits or invoices.",
+   "at": 1797701800.2098348
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "Which specific Eircode or postal code format is mandatory for a manual address update to be saved in the shipping database?",
+   "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+   "at": 1797701800.2258027
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "If a vacuum sealer breaks, who is the specific contact person responsible for adjusting the 'Meal Swap' availability in the app?",
+   "answer": "Never swap a meal into one that contains an allergen the subscription declares. If the only swap would, refuse the swap and tell the customer.",
+   "at": 1797701800.6543632
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "Give me one real example about kitchen: what happened, and what exactly should we have done?",
+   "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+   "at": 1797701801.367143
+  },
+  {
+   "persona": "declan",
+   "topic": "follow-up",
+   "question": "Regarding the allergen rule, what is the specific three-letter code used in the subscription tool to identify a 'Peanut' allergy?",
+   "answer": "Never swap a meal into one that contains an allergen the subscription declares. If the only swap would, refuse the swap and tell the customer.",
+   "at": 1797701817.1824372
+  },
+  {
+   "persona": "aoife",
+   "topic": "follow-up",
+   "question": "If a card refund for a 'Missing Salad' fails due to an expired card, after exactly how many hours does the system automatically issue store credit instead?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701818.994886
+  },
+  {
+   "persona": "roisin",
+   "topic": "follow-up",
+   "question": "What is the maximum number of times a customer is permitted to 'Pause' their subscription within a single calendar year before an agent must intervene?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701819.816559
+  },
+  {
+   "persona": "tomas",
+   "topic": "follow-up",
+   "question": "In the #office-orders channel, which specific keyword or emoji do you use to provide your required digital signature for a refund approval?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701821.701854
+  },
+  {
+   "persona": "declan",
+   "topic": "follow-up",
+   "question": "For the Monday morning production, at what exact time must the final CSV packing list be sent to the kitchen printer?",
+   "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+   "at": 1797701822.6504598
+  },
+  {
+   "persona": "aoife",
+   "topic": "follow-up",
+   "question": "What is the exact Euro amount of the 'Service Recovery' credit issued to a customer when a 'Skipped Delivery' request is ignored and the box ships anyway?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701823.3540092
+  },
+  {
+   "persona": "roisin",
+   "topic": "follow-up",
+   "question": "When a customer requests an 'Address Change' to a different county, who is the specific individual at the courier company who must approve the route change?",
+   "answer": "Most tickets are skips, pauses and address changes; a few are complaints.",
+   "at": 1797701824.1092443
+  },
+  {
+   "persona": "declan",
+   "topic": "follow-up",
+   "question": "If the 'Salmon Salad' is out of stock, what is the specific item name of the default vegan alternative that the kitchen substituted last week?",
+   "answer": "We pack three delivery days a week: Tuesday, Thursday and Saturday.",
+   "at": 1797701824.919341
+  },
+  {
+   "persona": "aoife",
+   "topic": "follow-up",
+   "question": "For a 'Spoiled Item' store credit, does the calculation include the €4.50 delivery fee or is it strictly the individual meal's price?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701825.6324797
+  },
+  {
+   "persona": "tomas",
+   "topic": "follow-up",
+   "question": "If an office customer submits a 'Cancel' request at 17:55 on a Sunday, does that specific request require your manual approval before the 18:00 cutoff?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701826.438986
+  },
+  {
+   "persona": "roisin",
+   "topic": "follow-up",
+   "question": "What is the specific 'Ticket Status' name, such as 'Late-Swap-Pending', that must be applied when a customer wants to change a meal after the Sunday cutoff?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797701827.3392031
+  },
+  {
+   "persona": "declan",
+   "topic": "follow-up",
+   "question": "What is the maximum number of total 'Meal Swaps' the kitchen can process for a Thursday delivery before the 'Batch Limit' is reached?",
+   "answer": "We pack three delivery days a week: Tuesday, Thursday and Saturday.",
+   "at": 1797701829.0536258
+  },
+  {
+   "persona": "aoife",
+   "topic": "follow-up",
+   "question": "Which specific General Ledger account number is used to track 'Store Credit' issued for 'Spoiled Items' as opposed to card refunds?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797701830.3034916
+  },
+  {
+   "persona": "roisin",
+   "topic": "follow-up",
+   "question": "If a customer reports a 'Missing Box' entirely, who is the specific person authorized to approve a zero-cost replacement shipment?",
+   "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+   "at": 1797701831.575316
+  },
+  {
+   "persona": "tomas",
+   "topic": "follow-up",
+   "question": "For an office-id customer, what is the exact Euro threshold for the price difference in a 'Meal Swap' that triggers a need for your approval?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797701832.6323388
+  }
+ ]
+}
