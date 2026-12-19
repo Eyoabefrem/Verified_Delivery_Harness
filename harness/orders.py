@@ -215,10 +215,27 @@ class OrderRunner:
             "version": version, "generated": True, "app_path": str(res.app_path), "mold": res.mold,
             "commit": res.commit, "base_order": base_order, "world_order": world_order, "schemas": schemas})
 
+    def _world_closed(self, pid: str) -> bool:
+        """True once the product's run world has expired: stop calling it."""
+        o = self.store.product_order(pid) or {}
+        exp = str((o.get("world") or {}).get("expires_at") or "")
+        try:
+            from datetime import datetime, timedelta
+            # expires_at bounds the build phase; the shift runs past it, so allow a generous margin
+            return bool(exp) and datetime.now().astimezone() > \
+                datetime.fromisoformat(exp.replace("Z", "+00:00")) + timedelta(hours=8)
+        except ValueError:
+            return False
+
     async def _approval_loop(self, pid: str, every_s: float = 20) -> None:
-        """Poll pending approvals on whichever version is live (webhook safety net)."""
+        """Poll pending approvals on whichever version is live (webhook safety net). Stops when the
+        run's world is closed or refuses the token, so a finished run is not called again."""
+        refused = 0
         while True:
             await asyncio.sleep(every_s)
+            if self._world_closed(pid) or refused >= 3:
+                log.info("approval poll for %s stopped (run closed or token refused)", pid)
+                return
             try:
                 v = self.router.live_version(pid)
                 app = self.router._slots.get(pid, {}).get(v) if v else None
@@ -228,7 +245,9 @@ class OrderRunner:
                     if n:
                         log.info("approval poll settled %d for %s", n, pid)
             except Exception as e:  # noqa: BLE001
-                log.warning("approval poll for %s: %s", pid, e)
+                msg = str(e)
+                refused = refused + 1 if ("401" in msg or "expired" in msg.lower() or "closed" in msg.lower()) else 0
+                log.warning("approval poll for %s: %s", pid, msg[:200])
 
     def _remember(self, pid: str, version: str, policy: int, base_order: str, world_order: str) -> None:
         self.store._x("INSERT OR REPLACE INTO effects VALUES (?,?,?,?,?)",

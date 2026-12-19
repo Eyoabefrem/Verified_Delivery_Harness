@@ -21,7 +21,7 @@ class World:
         self.token = token
         # one session reused by every call (a new session per call was the
         # main cause of the run-2 timeouts)
-        self._conn = SharedSession(mcp_url, {"Authorization": f"Bearer {token}"})
+        self._conn = SharedSession(mcp_url, {"Authorization": f"Bearer {token}"}, call_timeout_s=30)
 
     async def call(self, tool: str, args: dict[str, Any] | None = None) -> Any:
         res = await self._conn.call_tool(tool, args or {})

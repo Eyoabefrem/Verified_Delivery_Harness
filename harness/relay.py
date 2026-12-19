@@ -206,7 +206,8 @@ class Relay:
                 raise
             except Exception as e:  # noqa: BLE001  (TimeoutError included: a dead connection)
                 log.warning("poller %d disconnected: %s; retrying in %.0fs", n, type(e).__name__ + ": " + str(e)[:120], backoff)
-                await asyncio.sleep(backoff)
+                import random
+                await asyncio.sleep(backoff * (0.5 + random.random()))   # jitter: no lockstep retries
                 backoff = min(backoff * 2, 30)
 
 
