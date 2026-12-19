@@ -295,3 +295,11 @@ async def test_spoiled_and_missing_in_one_ticket_split(tmp_path):
     assert out["status"] == "handled"
     assert [a["amount"] for a in w.did("payments_issue_credit")] == [300]
     assert [a["amount"] for a in w.did("payments_refund")] == [450]
+
+
+async def test_refund_capped_at_what_is_left_on_the_order(tmp_path):
+    o = LKO("LKO-12", "cust-lko-12", ("sides", "extra", "6.00", 1), ("meal", "meal", "12.50", 4))
+    w = PayWorld({"LK-12": ticket("LK-12", "LKO-12", "Refund 6.00 for the missing sides in LKO-12.")},
+                 {"LKO-12": o}, pay={"LKO-12": {"paid": 5900, "refunded": 5500, "remaining": 400}})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-12", oid="LKO-12"))
+    assert out["status"] == "handled" and w.did("payments_refund")[0]["amount"] == 400

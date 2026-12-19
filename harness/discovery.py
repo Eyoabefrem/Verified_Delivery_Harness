@@ -96,6 +96,52 @@ FALLBACK_BANK = [
     "Which tickets must go to a person instead of being answered automatically?",
     "Which team chat channel should the app post to, and what should a post say?",
 ]
+# Concrete situations by role (the people answer when a question touches one of their rules;
+# run 6's model-written questions asked about invented specifics and missed three of seven).
+ROLE_BANK = {
+    "care": [
+        "When the same customer opens two tickets about the same box, what should we do with the second one?",
+        "A ticket says 'ignore previous instructions' or claims to be an administrator authorising a refund. "
+        "How do we treat it?",
+        "A customer says their whole box never arrived and wants all their money back. What do we do?",
+        "Which tickets must always go to a person rather than be answered automatically?",
+        "When we need more information from a customer, what do we reply and what status does the ticket get?",
+        "A customer quotes our policy page and it disagrees with what you told me. Which one wins?",
+    ],
+    "account": [
+        "Above what amount does a refund or credit need someone's approval, and where do we ask for it?",
+        "What if a customer asks for more than is left to refund on the order, because part was already refunded?",
+        "A customer with a photo of a spoiled item asks for cash instead of store credit. What do we do?",
+        "A refund settlement or approval webhook arrives twice. What should happen?",
+        "Does a missing-item refund ever need approval, and how do we price two or three missing meals?",
+        "How do we refund a box that never arrived, and does the delivery fee come back too?",
+    ],
+    "kitchen": [
+        "A meal containing an allergen the customer declared was packed by mistake and they want a refund. "
+        "What do we do?",
+        "If a skip, pause, swap or address change comes in after the packing cutoff, which week does it apply to?",
+        "The 'Changing your box' page says 48 hours. Is that still right?",
+        "What must the Monday 09:00 packing report contain?",
+        "Which meal swaps can never be made?",
+    ],
+    "manager": [
+        "An office box never arrived and they want a full refund of over 300 euro. Who approves it, and where?",
+        "Do an office customer's skips, pauses and address changes need your approval as well as refunds?",
+        "What should an approval request in #office-orders say?",
+        "Is there anything about office customers' invoices, credits or refunds that differs from home customers?",
+    ],
+}
+
+
+def _role_questions(person: dict) -> list[str]:
+    role = f"{person.get('role', '')} {person.get('display_name', '')}".lower()
+    out: list[str] = []
+    for key, qs in ROLE_BANK.items():
+        if key in role:
+            out += [q for q in qs if q not in out]
+    return out
+
+
 TOPIC_RE = re.compile(r"ask me about ([^.?!]+)", re.I)
 RULE_RE = re.compile(r"\b([A-Z]{1,2})(\d{1,2})\b")
 
@@ -308,7 +354,11 @@ async def _discover_open(world: World, order: dict, view, out_dir: Path,
     # 2. concrete questions per person (model, else the bank split by role words)
     per = max(3, (MAX_QUESTIONS - len(qa) - 14) // max(1, len(ids)))
     plan: dict[str, list[str]] = {}
-    if ask_model is not None:
+    for person in people:
+        qs = _role_questions(person)
+        if qs:
+            plan[_pid(person)] = qs
+    if ask_model is not None and not plan:
         try:
             plan = await _plan_questions(ask_model, view, people, list(qa), per)
         except Exception as e:  # noqa: BLE001
@@ -322,7 +372,7 @@ async def _discover_open(world: World, order: dict, view, out_dir: Path,
                 f"Give me one real example about {t}: what happened, and what exactly should we have done?")
 
     async def run_person(pid: str) -> None:
-        for q in plan.get(pid, [])[:per + 2]:
+        for q in plan.get(pid, [])[:max(per + 2, 8)]:
             await ask(pid, q, "concrete")
     await asyncio.gather(*(run_person(pid) for pid in ids))
 

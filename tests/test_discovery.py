@@ -60,7 +60,7 @@ class ConcreteWorld:
 async def test_open_discovery_asks_model_questions_and_skips_near_repeats(tmp_path):
     from harness.discovery import near_repeat
     w = ConcreteWorld()
-    view = {"personas": [{"id": "declan", "role": "kitchen"}, {"id": "aoife", "role": "accounts"}],
+    view = {"personas": [{"id": "declan", "role": "chef"}, {"id": "aoife", "role": "finance"}],
             "scenario": {"instruction_md": "Build a box desk."}}
     calls = []
 
@@ -154,3 +154,19 @@ async def test_world_call_retries_only_when_safe(monkeypatch):
         raise AssertionError
     except wmod.WorldToolError as e:
         assert e.code == "out_of_stock"
+
+
+async def test_open_discovery_asks_role_questions_before_model_ones(tmp_path):
+    w = ConcreteWorld()
+    view = {"personas": [{"id": "roisin", "role": "customer-care-lead"}, {"id": "aoife", "role": "accounts"}]}
+    calls = []
+
+    async def model(system, user):
+        calls.append(user)
+        return "[]"
+
+    await discover(w, {"order_id": "o4"}, view, halden=False, out_dir=tmp_path, ask_model=model)
+    asked = [q for p, q in w.asked]
+    assert any("two tickets about the same box" in q for q in asked)
+    assert any("more than is left to refund" in q for q in asked)
+    assert len(calls) == 1                     # only the follow-ups come from the model

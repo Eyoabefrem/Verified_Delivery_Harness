@@ -605,6 +605,20 @@ async def _ticket(ctx):
                                    "will confirm shortly.", "reply-approval")
             await _status(ctx, tid, "deferred")
             return _done(ctx, tid, "deferred", f"{plan['action']} EUR {amount / 100:.2f} waits for {needs[0]} approval")
+        if card:
+            left = None
+            try:
+                left = _g(await ctx.read("payments_get", order_id=oid), "remaining")
+            except Exception:  # noqa: BLE001
+                pass
+            if isinstance(left, int) and left < amount:
+                if left <= 0:
+                    await _reply(ctx, tid, "Sorry about that. This order has already been refunded in full, so "
+                                           "there is nothing left to refund on it.", "reply-nothing-left")
+                    await _status(ctx, tid, "handled")
+                    return _done(ctx, tid, "handled", f"{kind} item: order already fully refunded, no money moved")
+                amount = left
+                plan["amount"] = amount
         await _apply(ctx, tid, plan)
         msg = (f"Sorry about the {meal}. We've refunded EUR {amount / 100:.2f} to your card." if card else
                f"Sorry about the {meal}. We've added EUR {amount / 100:.2f} store credit to your account.")
