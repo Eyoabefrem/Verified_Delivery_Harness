@@ -293,7 +293,13 @@ class OrderRunner:
                                    "world_order": world_order}), time.time()))
 
     async def restore(self, pid: str) -> bool:
-        """After a restart: bring back the product's last live version."""
+        """After a restart: bring back the product's last live version. One restore per
+        product at a time: two tickets arriving together after a restart both wait for it."""
+        locks = self.__dict__.setdefault("_restore_locks", {})
+        async with locks.setdefault(pid, asyncio.Lock()):
+            return await self._restore(pid)
+
+    async def _restore(self, pid: str) -> bool:
         dep = self.store.get_effect(f"deploy:{pid}")
         if not dep or self.router.live_version(pid):
             return bool(dep)

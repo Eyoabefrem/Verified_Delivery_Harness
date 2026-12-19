@@ -380,8 +380,11 @@ async def _status(ctx, tid, status, tag="final"):
         ctx.log(f"set_status {tid}: {e}")
 
 
+SIGN_OFF = "The Larkspur Pantry team"   # roisin: sign replies this way, short and warm
+
+
 async def _reply(ctx, tid, text, tag="reply"):
-    await ctx.act("helpdesk_reply", f"{tid}:{tag}", ticket_id=tid, text=text)
+    await ctx.act("helpdesk_reply", f"{tid}:{tag}", ticket_id=tid, text=f"{text}\n\n{SIGN_OFF}")
 
 
 def _done(ctx, tid, status, summary):
