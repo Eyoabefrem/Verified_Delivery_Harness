@@ -70,6 +70,23 @@ def live_world(o: dict) -> bool:
     return str((o.get("world") or {}).get("mcp_url", "")).startswith("https://")
 
 
+
+def prebuilt_app(pid: str) -> Path | None:
+    """products/<client>/app.py written in the harness session, when VDH_PREBUILT=1."""
+    if os.environ.get("VDH_PREBUILT") != "1":
+        return None
+    name = re.sub(r"-[0-9a-f]{8}$", "", pid or "").replace("-", "_")
+    p = ROOT / "products" / name / "app.py"
+    return p if name and p.exists() else None
+
+
+def _head_sha() -> str:
+    try:
+        return subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True, text=True,
+                              timeout=10).stdout.strip() or "unknown"
+    except Exception:  # noqa: BLE001
+        return "unknown"
+
 class OrderRunner:
     def __init__(self, store: Store, router: Router, repo_url: str):
         self.store = store
@@ -319,6 +336,9 @@ class OrderRunner:
                                     ask_model=self._question_model(o))
         self._ledger(o, "discover", t0, "ok", f"{len(qa)} questions asked")
 
+        if live and prebuilt_app(pid):
+            await self._run_prebuilt(o, factory, qa)
+            return
         if live and self.generated(o):
             await self._run_generated(o, factory, qa)
             return
@@ -396,6 +416,75 @@ class OrderRunner:
         self.store.update_order(ok_, state="live", stage="live", note=f"hold {version}: {gate_note}", release=release)
         self._ledger(o, "deploy", t0, "hold", f"live {version}; gate blocked: {gate_note}")
 
+    # ----------------------------------------------------- prebuilt products --
+    def _write_prebuilt(self, pid: str, version: str, change_v2: bool) -> Path:
+        src = prebuilt_app(pid).read_text(encoding="utf-8")
+        if change_v2:
+            src = src.replace("CHANGE_V2 = False", "CHANGE_V2 = True", 1)
+        out = data_dir() / "prebuilt" / pid / version / "app.py"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(src, encoding="utf-8")
+        return out
+
+    async def _run_prebuilt(self, o: dict, factory: World, qa: list) -> None:
+        """A product written in the harness session (as Halden's was), from this order's discovery
+        answers. With VDH_PREBUILT_WAIT=1 the release waits for data/go/<product_id> (the frozen
+        order-phase clock lets the app be checked against the practice copy first)."""
+        oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
+        t0 = time.time()
+        if os.environ.get("VDH_PREBUILT_WAIT") == "1":
+            go = data_dir() / "go" / pid
+            self._stage(ok_, "testing", f"prebuilt app: waiting for {go} (practice check)")
+            exp = str((o.get("world") or {}).get("expires_at") or "")
+            try:
+                from datetime import datetime
+                limit = datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp() - 900
+            except ValueError:
+                limit = time.time() + 3600
+            while not go.exists() and time.time() < limit:
+                await asyncio.sleep(5)
+        version = "1.0.0"
+        path = self._write_prebuilt(pid, version, change_v2=False)
+        schemas = await self._schemas(o.get("world") or {})
+        app = self._gen_app(o, pid, version, str(path), schemas)
+        await self.router.stage(pid, app)
+        await self.router.switch(pid, version)
+        commit = _head_sha()
+        self.store.set_effect(f"deploy:{pid}", pid, "deploy", {
+            "version": version, "generated": True, "prebuilt": True, "app_path": str(path), "mold": {},
+            "commit": commit, "base_order": ok_, "world_order": ok_, "schemas": schemas, "qa": qa})
+        release = self._release(o, pid, version, f"prebuilt app (written in the harness session from "
+                                                 f"{len(qa)} discovery answers); harness commit {commit[:10]}")
+        release["commit_sha"] = commit
+        try:
+            await factory.mark_build_complete(oid, release)
+        except Exception as e:  # noqa: BLE001
+            log.warning("mark_build_complete for %s: %s", ok_, describe_error(e)[:200])
+        self.store.update_order(ok_, state="live", stage="live", note=f"released {version} (prebuilt)", release=release)
+        self._ledger(o, "deploy", t0, "ok", f"live {version} (prebuilt)")
+
+    async def _run_prebuilt_change(self, o: dict, base: dict, src: dict, dep: dict, factory: World) -> None:
+        oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
+        t0 = time.time()
+        version = "1.1.0"
+        path = self._write_prebuilt(pid, version, change_v2=True)
+        schemas = dep.get("schemas") or {}
+        app = self._gen_app(src, pid, version, str(path), schemas)
+        await self.router.stage(pid, app)
+        old = await self.router.switch(pid, version)
+        commit = _head_sha()
+        self.store.set_effect(f"deploy:{pid}", pid, "deploy", {**dep, "version": version, "app_path": str(path),
+                                                              "commit": commit})
+        if live_world(src):
+            try:
+                await factory.report_change_live(oid, version, commit)
+            except Exception as e:  # noqa: BLE001
+                log.warning("report_change_live for %s: %s", ok_, describe_error(e)[:200])
+        release = self._release(base, pid, version, f"change from {old}: prebuilt v1.1.0 rules")
+        release["commit_sha"] = commit
+        self.store.update_order(ok_, state="live", stage="live", note=f"change live {version} (prebuilt)", release=release)
+        self._ledger(o, "change", t0, "ok", f"{old} -> {version} (prebuilt)")
+
     async def _run_generated_change(self, o: dict, base: dict, src: dict, dep: dict, factory: World) -> None:
         oid, pid, ok_ = o["order_id"], o["product_id"], o["okey"]
         t0 = time.time()
@@ -430,6 +519,9 @@ class OrderRunner:
         factory = World(w.get("mcp_url", ""), w.get("factory_token", ""))
         t0 = time.time()
         dep = self.store.get_effect(f"deploy:{pid}") or {}
+        if dep.get("prebuilt"):
+            await self._run_prebuilt_change(o, base, src, dep, factory)
+            return
         if dep.get("generated") or dep.get("hold"):      # a held product rebuilds on its change order
             await self._run_generated_change(o, base, src, dep, factory)
             return
