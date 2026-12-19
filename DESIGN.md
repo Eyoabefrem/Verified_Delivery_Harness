@@ -82,6 +82,13 @@ outage (5xx or no answer) is waited out for up to 4 minutes, then the client swi
   (`VDH_GATE_MIN=1.0`). It **fails closed**: fewer than `VDH_MIN_HOLDOUTS` (6) usable checks means no
   release. Checks whose fixtures break the mold's data contract are dropped before the gate (counted
   in the ledger), because they test a guess, not a rule.
+- **Pass mark, and what always blocks:** a failure that means the app did something it must not
+  (a forbidden call `no_calls.*`, acting more often than allowed `extra.*`, a change without an
+  idempotency key, a crash, a different result on a repeat trial) blocks a release at any pass rate.
+  The remaining checks (an action not taken, a status not set) must pass at `VDH_GATE_MIN`: 1.0 for
+  Halden's person-reviewed checks, 0.75 for generated products, whose checks are written by a model
+  and can encode its own guesses. Reason: in Larkspur run 01a28daa the builder reached 5/16 and the
+  hold version served the whole shift with every ticket deferred, which helps no one.
 - **When the gate blocks a build:** the unchecked code is never released. A hold version
   (`1.0.0-hold`) goes live instead so the run reaches its shift: every request is answered
   `deferred`, kept for a person, and no service is called. A change order on a held product

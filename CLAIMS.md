@@ -38,6 +38,9 @@ shown in a scored run" says so.
   loop existed; its commits are the person's, not `vdh-harness[bot]`'s. What the harness did make for
   Halden: the order handling, discovery log, gate runs, releases and deliveries. Products built by the
   stage loop (`pine-demo`, Friday's client) each get their own repository, issues and bot commits.
+- **That a generated release passed every check.** For generated products the gate releases at
+  75% of checks with zero safety failures (`VDH_GATE_MIN=0.75`); the release record's notes give
+  the exact count, and the misses are the gate's own record of what the app may get wrong.
 - **The `pine-demo` change order passing its gate** (best so far 14/16).
 - **The container image run end to end.** It is built from this `Dockerfile`; the sandbox run is its
   first run against the real model service and git remote. Push failures are logged, not fatal, so
