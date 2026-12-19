@@ -8,12 +8,31 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
+import time
 from typing import Any
 
 from mcp import ClientSession
 from mcp.client.streamable_http import streamablehttp_client
 
 from .mcpconn import SharedSession
+
+log = logging.getLogger("vdh.world")
+RETRY_BUDGET_S = 40
+BUSY = re.compile(r"\b(503|502|504|429|unavailable|service_unavailable|overloaded|timeout|timed out|"
+                  r"rate.?limit|try again|temporarily)\b", re.I)
+READ_TOOL = re.compile(r"(^|_)(get|list|view|read|search|find|lookup|check|status|describe)(_|$)")
+
+
+def _retryable(tool: str, args: dict, e: Exception) -> bool:
+    """Busy answers mean nothing happened, so any call may repeat. A broken connection may
+    have applied the call, so only reads and idempotent (keyed) calls repeat."""
+    if isinstance(e, WorldToolError):
+        return bool(BUSY.search(e.code)) or bool(BUSY.search(str(e.detail or "")))
+    if isinstance(e, RuntimeError) and str(e).startswith("world tool "):
+        return bool(BUSY.search(str(e)))
+    return bool(READ_TOOL.search(tool)) or "idempotency_key" in args
 
 
 class World:
@@ -25,7 +44,23 @@ class World:
         self._conn = SharedSession(mcp_url, {"Authorization": f"Bearer {token}"}, call_timeout_s=30)
 
     async def call(self, tool: str, args: dict[str, Any] | None = None) -> Any:
-        res = await self._conn.call_tool(tool, args or {})
+        """One world call, retried with growing waits (2, 4, 8 s, Sim Hours' advice) when
+        repeating is safe: the service said it was busy, or the connection broke on a read
+        or on a call carrying an idempotency key. Stops retrying after ~40 s so a ticket
+        still answers inside its 60 s deadline."""
+        args = args or {}
+        t0 = time.monotonic()
+        for wait in (2, 4, 8, None):
+            try:
+                return await self._call_once(tool, args)
+            except Exception as e:  # noqa: BLE001
+                if wait is None or time.monotonic() - t0 + wait > RETRY_BUDGET_S or not _retryable(tool, args, e):
+                    raise
+                log.info("world %s failed (%s); retrying in %ss", tool, describe_error(e)[:120], wait)
+                await asyncio.sleep(wait)
+
+    async def _call_once(self, tool: str, args: dict[str, Any]) -> Any:
+        res = await self._conn.call_tool(tool, args)
         if res.isError:
             raise RuntimeError(f"world tool {tool} failed: {_text(res)}")
         out = getattr(res, "structuredContent", None)

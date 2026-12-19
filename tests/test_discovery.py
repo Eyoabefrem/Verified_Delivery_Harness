@@ -115,3 +115,42 @@ async def test_view_retries_a_blip_and_names_the_real_error(monkeypatch):
 
 async def _nosleep():
     return None
+
+
+async def test_world_call_retries_only_when_safe(monkeypatch):
+    import asyncio
+    from harness import world as wmod
+    monkeypatch.setattr(asyncio, "sleep", lambda s: _nosleep())
+    w = wmod.World("http://x", "t")
+    n = {"busy": 0, "drop": 0, "keyed": 0}
+
+    async def once(tool, args):
+        if tool == "payments_refund" and "idempotency_key" not in args:
+            n["drop"] += 1
+            raise ConnectionError("reset")                       # may have applied: no retry
+        if tool == "payments_refund":
+            n["keyed"] += 1
+            if n["keyed"] < 2:
+                raise ConnectionError("reset")                   # keyed: safe to repeat
+            return {"ok": 1}
+        n["busy"] += 1
+        if n["busy"] < 3:
+            raise wmod.WorldToolError(tool, "503", {"error": "unavailable"})
+        return {"sent": True}
+    monkeypatch.setattr(w, "_call_once", once)
+    assert await w.call("helpdesk_reply", {"ticket_id": "T1"}) == {"sent": True} and n["busy"] == 3
+    assert await w.call("payments_refund", {"idempotency_key": "k"}) == {"ok": 1}
+    try:
+        await w.call("payments_refund", {"amount": 5})
+        raise AssertionError("should not retry an unkeyed write")
+    except ConnectionError:
+        assert n["drop"] == 1
+
+    async def stock(tool, args):
+        raise wmod.WorldToolError(tool, "out_of_stock")
+    monkeypatch.setattr(w, "_call_once", stock)
+    try:
+        await w.call("kitchen_swap", {})
+        raise AssertionError
+    except wmod.WorldToolError as e:
+        assert e.code == "out_of_stock"
