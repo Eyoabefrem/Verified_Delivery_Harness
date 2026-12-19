@@ -200,7 +200,8 @@ def _prefixed(spec: str) -> ModelConfig | None:
     key = os.environ.get(f"VDH_{pre.upper()}_API_KEY") or os.environ.get(_KEY_ENV.get(pre, ""), "")
     if pre == os.environ.get("VDH_MODEL_PROVIDER", "").lower():
         key = key or os.environ.get("VDH_MODEL_API_KEY", "")
-    return ModelConfig("openai", model, ALIASES[pre], key, f"route:{pre}")
+    base = os.environ.get(f"VDH_{pre.upper()}_BASE_URL") or os.environ.get(f"{pre.upper()}_BASE_URL") or ALIASES[pre]
+    return ModelConfig("openai", model, base, key, f"route:{pre}")
 
 
 def resolve(gateway: dict | None = None, stage_model: str = "") -> ModelConfig:
