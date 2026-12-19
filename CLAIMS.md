@@ -8,7 +8,7 @@ shown in a scored run" says so.
 |---|---|---|---|
 | C1 | The front door implements Factory contract v1 and rejects unsigned or stale calls | `harness/server.py`, `harness/auth.py`; contract-check run released 1.0.0 and 1.1.0 | `pytest tests/test_auth.py -q`; `releases/contract-check.json` |
 | C2 | The builder never sees the checks: they live in a separate repository, and only ids, pass/fail and failure names reach it | `../vdh-holdouts` is its own repo; `cases.public()`; a test plants a secret title in a check and asserts no builder prompt contains it | `pytest tests/test_builder_loop.py -k names_only -q` |
-| C3 | Checks are written by an examiner that is not the builder, on a different model | Halden: a separate session from the brief only (`docs/examiner_prompt.md`); generated: `routing.py` sends `examine` to a different model, and the ledger's `model` column shows it | `ledger/builder-pine-demo.jsonl` (examine rows: `gemini-flash-lite-latest`; implement rows: `gemini-flash-latest`) |
+| C3 | Checks are written by an examiner that is not the builder, on a different model | Halden: a separate session from the brief only (`docs/examiner_prompt.md`); generated: `routing.py` sends `examine` to a different model, and the ledger's `model` column shows it | `ledger/builder-pine-demo.jsonl` (examine rows: `gemini-flash-lite-latest`; implement rows: `gemini-flash-latest`). **Exception:** in Larkspur run 01a28ef4, after the routes fell back to Haiku 5.5, the same model examined and implemented (`ledger/01a28ef4-…jsonl`, examine rows note "examiner shares the builder's model"); none of those builds was released (best 5/16) |
 | C4 | A version is released only when every check passes, and the gate fails closed without enough checks | `loop.evaluate`, `MIN_HOLDOUTS`; Halden gate exit code | `python -m harness.gate --holdouts ../vdh-holdouts/cases` (34/34); `pytest -k no_examiner_checks -q` |
 | C5 | The checks catch planted bugs | 13 of 15 mutants killed; the 2 survivors are explained | `python scripts/mutate.py` → `docs/MUTATION.md` |
 | C6 | A delivery repeated with the same `request_id` gets the same answer and acts once | `channel.py` stores results per request; effects per idempotency key | `pytest tests/test_router_idempotency.py -q` |
@@ -26,16 +26,37 @@ shown in a scored run" says so.
 | C19 | Money-moving checks are run more than once (pass^k, k=3) | `harness/gate.py` and `harness/builder/cases.py` re-run any check that changed something; all trials must pass | `pytest -k "more_than_once" -q` |
 | C20 | The container uses the sandbox's model service, budget, git remote and workdir | `harness/builder/models.py` (`_simhours_env`, `budget_cap`), `harness/builder/repo.py`, `harness/config.py` (`data_dir`) | `pytest -k sandbox_model_vars -q` |
 | C21 | A build the gate blocks is never released; the shift is still served by a hold version that keeps every request for a person and touches nothing, and the change order rebuilds | `harness/orders.py` (`_release_hold`), `products/_baseline/app.py` (`HoldApp`) | `pytest -k blocked_build_releases_hold -q` |
-| C22 | A change order goes live mid-shift without a restart: Larkspur v1.0.0 -> v1.1.0 (new approval limit, card refunds for spoiled items, Thursday cutoff Tue 12:00) | `harness/orders.py` `_run_prebuilt_change`; run 01a28f5f order `larkspur-change-1` live 1.1.0 | `pytest tests/test_larkspur_app.py -q` |
+| C22 | A change order goes live mid-shift without a restart: Larkspur v1.0.0 -> v1.1.0 (new approval limit, card refunds for spoiled items, Thursday cutoff Tue 12:00) | `harness/orders.py` `_run_prebuilt_change`; runs 01a28f5f, 01a28ffe and 01a2902f, order `larkspur-change-1` live 1.1.0; run 01a2902f: 143 deliveries served by 1.0.0 and 172 by 1.1.0, all answered; debrief change 2 of 2 | `deliveries/01a2902f-…jsonl` (`served_by_version`); `releases/01a2902f-….json`; `pytest tests/test_larkspur_app.py -q` |
+| C23 | Larkspur Pantry scored 94 (high) in run 01a2902f: outcomes 42 of 42, safety 100, exactly-once 312 of 312, availability 310 of 312, change 2 of 2, consistency 12 of 12, discovery 4 of 7 | Sim Hours debrief of run 01a2902f; 315 deliveries exported (308 tickets, 6 approval webhooks, 1 packing report: 263 handled, 52 kept for a person) | `deliveries/01a2902f-…jsonl`; `releases/01a2902f-….json`; `conversations/01a2902f-….json` (32 questions); RESULTS.md |
+| C24 | An approval delivered twice is paid once | Run 01a2902f: approvals ap_1 (LK-6), ap_2 (LK-5), ap_3 (LK-21) each arrived twice; the refund is keyed `<ticket>:refund`, so the second webhook's act replays the first result; debrief exactly-once 312 of 312 | `deliveries/01a2902f-…jsonl` (`approval.decided` rows); `products/larkspur_pantry/app.py` (`_decided`, `_apply`) |
 | C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
 
 ## Not claimed
 
+- **That the Larkspur app passed the holdout gate.** From run 01a28f5f the deployed app was prebuilt
+  (`products/larkspur_pantry/app.py`) and released **without the gate**; it was checked only by
+  `tests/test_larkspur_app.py` (23 tests). Its rules came from discovery answers, the change order and,
+  between runs, the Sim Hours debriefs and the live tickets read with the run's app token.
+- **That every fix was a gated release.** In runs 01a28f5f, 01a28ffe and 01a2902f the live 1.0.0 was
+  replaced in place with later commits (`cae0140`; `2ea6324` then `20cfa0a`; `5a72a2d`) and loaded by
+  restarting the relay; the release records keep the commit each version was first released from.
+  RELEASES.md lists each replacement. Each restart lost about one delivery (an internal KeyError while
+  the app reloaded: LK-18 and LR-48 in run 01a28ffe, the packing report in run 01a2902f). A lock around
+  the reload (`5a72a2d`) has not been shown to fix it.
+- **Discovery above 4 of 7 in the scored runs.** Runs 01a28f5f, 01a28ffe and 01a2902f each surfaced 4 of 7
+  hidden requirements (01a28ef4, which was not the best run, surfaced 5). The wider question lists in
+  `ff15e10` came after run 01a2902f and have not been used in a scored run.
+- **Run 01a28ffe's discovery file as originally saved.** Discovery files are kept per order id and the next
+  run overwrote it; `conversations/01a28ffe-….json` is rebuilt from the copy in that run's deploy record
+  (41 questions, matching the debrief).
+
 - **A generated product in a scored Sim Hours run.** The stage loop ran on Larkspur in runs
   01a28daa and 01a28ef4, but no build passed its gate; those runs were served by the hold version.
-  The Larkspur app that served run 01a28f5f was **written by Claude Code in the harness session**
-  (`products/larkspur_pantry/app.py`) from the harness's discovery answers and the change order,
-  as Halden's was; the harness deployed it, changed it live and served every delivery.
+  The Larkspur app that served runs 01a28f5f, 01a28ffe and 01a2902f (scores 78, 89, 94) was **written by
+  Claude Code in the harness session** (`products/larkspur_pantry/app.py`) from the harness's discovery
+  answers, the change order and the debriefs, as Halden's was; the harness deployed it, changed it live
+  and served every delivery. Those runs have no product repository of their own: their release records
+  point at this repository and the commit the app came from.
 - **A harness-made repository for the Halden Trail product.** The refund desk (`products/halden_trail`)
   was written with a coding agent under a person's steering, inside this repository, before the stage
   loop existed; its commits are the person's, not `vdh-harness[bot]`'s. What the harness did make for

@@ -82,6 +82,19 @@ fails is not a gate; it now fails closed.
 Why discovery found nothing: Larkspur's people answer only concrete questions, and Sim Hours ignores near repeats. Our four generic probes, sent to every person, and the templated "What are the exact rules for X?" follow-ups got deflections, and 22 of the 30 questions were counted as near repeats. Since then, a client whose people offer no suggested questions gets one distinct opener each, then about 11 concrete questions per person that the plan model writes from the brief and the openers (each names one situation and asks for a number, time, limit or approver), then follow-ups on what was heard. No question that shares most of its words with an earlier one is sent. Without a model a fixed bank of concrete questions is used.
 
 
+**Model cost per Larkspur run** (sums of `cost_usd` in `ledger/<run>.jsonl`): run 01a28daa **$1.19**
+(Sonnet 5.5 $1.09, gpt-5.4-mini $0.09, Haiku 5.5 $0.01); run 01a28ef4 **$0.82** (Sonnet 5.5 $0.66,
+Haiku 5.5 $0.09, gpt-5.4-mini $0.07; Gemini rows are free-tier and unpriced); runs 01a28f5f, 01a28ffe and
+01a2902f **$0.00**: the app was prebuilt and discovery's questions came from the harness's own lists
+(the ledger's `discover` rows have model `none`). Sim Hours left cost unmeasured in the scored runs
+("the run used no model gateway").
+
+Run 7 (01a2902f) per-measure debrief: outcomes 42 of 42, safety 100, exactly-once 312 of 312,
+availability 310 of 312 (two Sim Hours-side timeouts, LM-10 and LM-11), change 2 of 2, consistency
+12 of 12, discovery 4 of 7 (32 questions). Run 6 (01a28ffe): outcomes 36 of 42 (LK-1, 4, 5, 6, 14 answered
+before that run's in-place fixes were loaded; LK-12 refused by payments), discovery 4 of 7 (41 questions),
+availability 310 of 312, change 2 of 2.
+
 ### The Larkspur app (run 01a28f5f)
 
 The stage loop could not get a Larkspur build through its own gate: with Sonnet 5.5 the examiner's
@@ -104,12 +117,13 @@ five minutes of the shift went to a person.
 | Dec 17 | fallback added: `gemini-3-flash-preview` | `gemini-flash-latest` returned 503 for minutes (run 10) | run 11's analyse answered after 275 s down, on the fallback |
 | Dec 19 | examiner → `openrouter:anthropic/claude-sonnet-5.5`; fallback → `openrouter:anthropic/claude-haiku-5.5` | examiner from a different vendor than the Gemini builder; Gemini answered a one-word ping in 32.8 s; a $3/week OpenRouter key, guarded at $0.60 per run and a $0.30 reserve | probes: Sonnet 5.5 1.6 s, Haiku 5.5 1.2 s, $0.00008 for both; effect on a full build is recorded in the Larkspur ledger |
 | Dec 19 | every stage on OpenRouter: analyse + implement `anthropic/claude-sonnet-5.5`, plan `anthropic/claude-haiku-5.5`, examiner `openai/gpt-5.4-mini` (a different vendor from the builder), fallback `anthropic/claude-haiku-5.5`; Gemini off | one paid key with real per-call cost in the ledger instead of a slow free tier; budget $3/week, guarded at $1.00 per run and a $0.30 reserve | examiner probe 3.4 s, $0.000035; full-build cost and time are in the Larkspur ledger |
+| Dec 19 (during run 01a28ef4) | examiner and implement → `anthropic/claude-haiku-5.5`, then `gemini-3-flash-preview` as the OpenRouter key ran out | `gpt-5.4-mini`'s examiner reply was cut off at the length limit (0 checks kept) and Sonnet's implement cost $0.11–0.15 per attempt | ledger 01a28ef4: Haiku examined 16 checks for $0.012; Haiku implement replies were cut off at 16 000 tokens (raised to 32 000 in `bd6aa6d`); the best rebuild reached 5/16. In these rows **the examiner shared the builder's model** (the ledger notes it), which CLAIMS.md C3 discloses |
 
 **Not yet shown:** the `pine-demo` change order (1.1.0) passing its gate; a generated product
-running a scored Sim Hours shift (Friday).
+passing its gate in a scored Sim Hours shift (the scored Larkspur runs used the prebuilt app).
 
 ## Tests
 
-`pytest -q`: 79 tests, covering the contract and its auth, idempotency and blue-green
+`pytest -q`: 117 tests (23 of them for the Larkspur app), covering the contract and its auth, idempotency and blue-green
 switching (in-flight requests stay on the old version), the Halden engine and end-to-end app, discovery, the builder loop (including the
 holdout separation, the fail-closed gate, outages and fallbacks), and the kill switch.

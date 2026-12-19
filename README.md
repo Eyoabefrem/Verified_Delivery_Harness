@@ -49,7 +49,7 @@ and the version that served it), [`releases/`](releases) (release records), [`co
 ```powershell
 python -m venv .venv; .\.venv\Scripts\Activate.ps1
 pip install -e ".[dev]"
-pytest -q                                              # 79 tests
+pytest -q                                              # 117 tests
 python -m harness.gate --holdouts ..\vdh-holdouts\cases   # Halden gate: 34/34
 copy .env.example .env                                 # then fill in VDH_SECRET and a model key
 python -m harness.server                               # front door on :8000/mcp

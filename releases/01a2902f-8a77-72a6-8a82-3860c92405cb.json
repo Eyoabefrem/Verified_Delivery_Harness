@@ -1,0 +1,42 @@
+[
+ {
+  "order_id": "larkspur-order-1",
+  "run_id": "01a2902f-8a77-72a6-8a82-3860c92405cb",
+  "kind": "new_product",
+  "product_id": "larkspur-pantry-2484d8d9",
+  "client_name": "Larkspur Pantry",
+  "virtual_now": "2026-03-08T18:00:00Z",
+  "state": "live",
+  "stage": "live",
+  "note": "released 1.0.0 (prebuilt)",
+  "created_at": 1797715365.618631,
+  "updated_at": 1797715470.7788272,
+  "release": {
+   "product_id": "larkspur-pantry-2484d8d9",
+   "version": "1.0.0",
+   "repo_url": "https://github.com/Eyoabefrem/Verified_Delivery_Harness",
+   "commit_sha": "b7eb3211bce882fa2e3c32533580aedb778f74fd",
+   "notes": "prebuilt app (written in the harness session from 32 discovery answers); harness commit b7eb3211bc"
+  }
+ },
+ {
+  "order_id": "larkspur-change-1",
+  "run_id": "01a2902f-8a77-72a6-8a82-3860c92405cb",
+  "kind": "change",
+  "product_id": "larkspur-pantry-2484d8d9",
+  "client_name": "Larkspur Pantry",
+  "virtual_now": "2026-03-10T13:00:00Z",
+  "state": "live",
+  "stage": "live",
+  "note": "change live 1.1.0 (prebuilt)",
+  "created_at": 1797716488.4923408,
+  "updated_at": 1797716504.499733,
+  "release": {
+   "product_id": "larkspur-pantry-2484d8d9",
+   "version": "1.1.0",
+   "repo_url": "https://github.com/Eyoabefrem/Verified_Delivery_Harness",
+   "commit_sha": "5a72a2d8d54eb7f88a3cc36b428d41acf37775bc",
+   "notes": "change from 1.0.0: prebuilt v1.1.0 rules"
+  }
+ }
+]

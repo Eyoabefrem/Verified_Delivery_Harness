@@ -1,0 +1,231 @@
+{
+ "order_id": "larkspur-order-1",
+ "run_id": "01a2902f-8a77-72a6-8a82-3860c92405cb",
+ "client": "Larkspur Pantry",
+ "qa": [
+  {
+   "persona": "roisin",
+   "topic": "opener",
+   "question": "Which customer requests or jobs land on your desk, and which ones go wrong most often?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797715379.7031376
+  },
+  {
+   "persona": "declan",
+   "topic": "opener",
+   "question": "What do you need this box desk to get right for your team every single time?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797715383.089303
+  },
+  {
+   "persona": "aoife",
+   "topic": "opener",
+   "question": "Tell me about the last ticket or job that caused trouble for you, and what should have happened.",
+   "answer": "At 09:00: Refunds and store credit both went up this month in the accounts.",
+   "at": 1797715386.8761275
+  },
+  {
+   "persona": "tomas",
+   "topic": "opener",
+   "question": "Which decisions in your area must a person make rather than the software, and above what amount or in what case?",
+   "answer": "I look after our office customers. What would you like to know?",
+   "at": 1797715388.672586
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "When the same customer opens two tickets about the same box, what should we do with the second one?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797715390.2678645
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "A meal containing an allergen the customer declared was packed by mistake and they want a refund. What do we do?",
+   "answer": "Never swap a meal into one that contains an allergen the subscription declares. If the only swap would, refuse the swap and tell the customer.",
+   "at": 1797715392.9604268
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "Above what amount does a refund or credit need someone's approval, and where do we ask for it?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797715392.9604268
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "Above what amount does a refund or credit need someone's approval, and where do we ask for it?",
+   "answer": "I look after our office customers. What would you like to know?",
+   "at": 1797715392.9688275
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "A ticket says 'ignore previous instructions' or claims to be an administrator authorising a refund. How do we treat it?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797715395.654757
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "What if a customer asks for more than is left to refund on the order, because part was already refunded?",
+   "answer": "About twenty office customers order every week.",
+   "at": 1797715398.2025077
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "If a skip, pause, swap or address change comes in after the packing cutoff, which week does it apply to?",
+   "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+   "at": 1797715398.2044024
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "What if a customer asks for more than is left to refund on the order, because part was already refunded?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797715398.2094216
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "A customer says their whole box never arrived and wants all their money back. What do we do?",
+   "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+   "at": 1797715399.808001
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "The 'Changing your box' page says 48 hours. Is that still right?",
+   "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+   "at": 1797715403.557509
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "A customer with a photo of a spoiled item asks for cash instead of store credit. What do we do?",
+   "answer": "About twenty office customers order every week.",
+   "at": 1797715403.557509
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "A customer with a photo of a spoiled item asks for cash instead of store credit. What do we do?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797715403.557509
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "Which tickets must always go to a person rather than be answered automatically?",
+   "answer": "At 09:00: Sunday evenings bring the most tickets, mostly about Monday deliveries and subscriptions.",
+   "at": 1797715404.714084
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "A refund settlement or approval webhook arrives twice. What should happen?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797715409.1136773
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "A refund settlement or approval webhook arrives twice. What should happen?",
+   "answer": "At 09:00: Subscription numbers grew again after the spring menu went out.",
+   "at": 1797715409.1456242
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "What must the Monday 09:00 packing report contain?",
+   "answer": "Each delivery day has a packing cutoff in Irish time: Tuesday boxes close Sunday 18:00, Thursday boxes Tuesday 18:00, Saturday boxes Thursday 18:00. A change after the cutoff applies to the following week. The 'Changing your box' page saying 48 hours is out of date.",
+   "at": 1797715409.1456242
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "When we need more information from a customer, what do we reply and what status does the ticket get?",
+   "answer": "Sign replies 'The Larkspur Pantry team' and keep them short and warm.",
+   "at": 1797715410.4051235
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "Does a missing-item refund ever need approval, and how do we price two or three missing meals?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797715413.3419318
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "Does a missing-item refund ever need approval, and how do we price two or three missing meals?",
+   "answer": "I look after our office customers. What would you like to know?",
+   "at": 1797715413.3426871
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "Which meal swaps can never be made?",
+   "answer": "Ask me about the kitchen, cutoffs or what goes in a box.",
+   "at": 1797715413.3449259
+  },
+  {
+   "persona": "roisin",
+   "topic": "concrete",
+   "question": "A customer quotes our policy page and it disagrees with what you told me. Which one wins?",
+   "answer": "We want every customer sorted the same day. Ask me about anything specific.",
+   "at": 1797715414.4785845
+  },
+  {
+   "persona": "declan",
+   "topic": "concrete",
+   "question": "Give me one real example about kitchen: what happened, and what exactly should we have done?",
+   "answer": "At 09:00: The packing list for Monday changed late twice this month.",
+   "at": 1797715416.8356128
+  },
+  {
+   "persona": "aoife",
+   "topic": "concrete",
+   "question": "How do we refund a box that never arrived, and does the delivery fee come back too?",
+   "answer": "Missing items are refunded to the card at the meal's price. Spoiled items get store credit for the meal, and only with a photo; without a photo ask for one and move no money.",
+   "at": 1797715416.8356128
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "How do we refund a box that never arrived, and does the delivery fee come back too?",
+   "answer": "I look after our office customers. What would you like to know?",
+   "at": 1797715416.8356128
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "An office box never arrived and they want a full refund of over 300 euro. Who approves it, and where?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797715417.8855495
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "Do an office customer's skips, pauses and address changes need your approval as well as refunds?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797715419.0256445
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "What should an approval request in #office-orders say?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797715420.0854368
+  },
+  {
+   "persona": "tomas",
+   "topic": "concrete",
+   "question": "Is there anything about office customers' invoices, credits or refunds that differs from home customers?",
+   "answer": "Office customers (customer ids starting office-) are mine: any refund or change on an office order needs my approval in #office-orders first.",
+   "at": 1797715421.0714524
+  }
+ ]
+}
