@@ -310,7 +310,8 @@ class StageLoop:
                         reply, route = await self._ask("implement", prompts.implement_system(),
                                                        prompts.implement_user(mold, plan, tools, feedback,
                                                                               "" if shape == "no-code" else code,
-                                                                              lean=shape != "full"))
+                                                                              lean=shape != "full"),
+                                                       max_tokens=32000)   # thinking + a 20k-char app overran 16k
                         break
                     except TooLarge:
                         if shape == "no-code":
