@@ -514,3 +514,25 @@ async def test_openrouter_cap_falls_back_to_free_model(monkeypatch):
     assert r.text == "ok" and seen[-1] == ("https://generativelanguage.googleapis.com/v1beta/openai",
                                            "gemini-3-flash-preview")
     assert c.cfg.api_key == "g-key"
+
+
+async def test_spent_openrouter_key_falls_through_to_free_model(monkeypatch):
+    """Chain 'haiku on OpenRouter, then free Gemini': once OpenRouter's guard trips, the other
+    OpenRouter model is skipped and the free model answers."""
+    from harness.builder import models as m
+    monkeypatch.setenv("OPENROUTER_API_KEY", "or-key")
+    monkeypatch.setenv("GEMINI_API_KEY", "g-key")
+    monkeypatch.setenv("VDH_MODEL_FALLBACK", "openrouter:anthropic/claude-haiku-5.5,gemini:gemini-3-flash-preview")
+    monkeypatch.setenv("VDH_OPENROUTER_RUN_USD", "0.10")
+    m._OR_SPENT["run-chain"] = 0.2
+    c = m.ModelClient(m.resolve(None, "openrouter:anthropic/claude-sonnet-5.5"), m.RunBudget("run-chain", usd=10))
+    real, seen = m.ModelClient._openai, []
+
+    async def fake(self, system, user, max_tokens):
+        seen.append(self.cfg.model)
+        if "openrouter" in self.cfg.base_url:
+            return await real(self, system, user, max_tokens)
+        return m.ModelReply("ok", "openai", self.cfg.model, 1, 1, 0.0, False)
+    monkeypatch.setattr(m.ModelClient, "_openai", fake)
+    r = await c.complete("s", "u", max_tokens=50)
+    assert r.text == "ok" and seen == ["anthropic/claude-sonnet-5.5", "gemini-3-flash-preview"]

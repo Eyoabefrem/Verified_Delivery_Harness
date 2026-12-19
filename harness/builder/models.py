@@ -294,6 +294,15 @@ async def openrouter_guard(api_key: str, run_id: str) -> None:
         raise QuotaGone(f"OpenRouter key down to ${left:.2f} (reserve ${reserve:.2f})")
 
 
+def fallback_chain() -> list[str]:
+    """VDH_MODEL_FALLBACK, comma separated, tried in order (e.g. a cheap paid model, then a free one)."""
+    return [x.strip() for x in os.environ.get("VDH_MODEL_FALLBACK", "").split(",") if x.strip()]
+
+
+def _paid_openrouter(cfg: "ModelConfig") -> bool:
+    return "openrouter.ai" in (cfg.base_url or "")
+
+
 class RunBudget:
     """Per-run spend cap and kill switch, shared by every stage and order of a run."""
 
@@ -354,7 +363,23 @@ class ModelClient:
         last: Exception | None = None
         attempt = 0
         outage_s = float(os.environ.get("VDH_MODEL_OUTAGE_S", "240"))
-        down_since, outage_tries, fell_back = 0.0, 0, False
+        down_since, outage_tries = 0.0, 0
+        chain = fallback_chain()
+
+        def next_fallback(skip_openrouter: bool = False) -> "ModelConfig | None":
+            """The next model in the chain that differs from the current one; None when used up.
+            After a spending guard, OpenRouter models are skipped: only a free service can help."""
+            while chain:
+                spec = chain.pop(0)
+                cfg = _prefixed(spec) or replace(self.cfg, model=spec)
+                if cfg.model == self.cfg.model and cfg.base_url == self.cfg.base_url:
+                    continue
+                if skip_openrouter and _paid_openrouter(cfg):
+                    continue
+                if not cfg.usable:
+                    continue
+                return cfg
+            return None
         while attempt < retries:
             attempt += 1
             try:
@@ -387,36 +412,33 @@ class ModelClient:
                     await asyncio.sleep(wait)
                     attempt -= 1              # an outage is not the request's fault
                     continue
-                fb = os.environ.get("VDH_MODEL_FALLBACK", "")
-                if fb and fb != self.cfg.model and not fell_back:
+                nxt = next_fallback()
+                if nxt:
                     log.warning("%s down for %.0fs; falling back to %s", self.cfg.model,
-                                time.monotonic() - down_since, fb)
-                    self.cfg = _prefixed(fb) or replace(self.cfg, model=fb)
-                    fell_back, down_since, outage_tries = True, 0.0, 0
+                                time.monotonic() - down_since, nxt.model)
+                    self.cfg, down_since, outage_tries = nxt, 0.0, 0
                     attempt -= 1
                     continue
                 break
             except QuotaGone as e:            # a paid key at its guard: fall back now, never wait
                 last = e
-                fb = os.environ.get("VDH_MODEL_FALLBACK", "")
-                if fb and not fell_back and fb != f"{self.cfg.source.removeprefix('route:')}:{self.cfg.model}":
-                    log.warning("%s: %s; falling back to %s", self.cfg.model, e, fb)
-                    self.cfg = _prefixed(fb) or replace(self.cfg, model=fb)
-                    fell_back = True
+                nxt = next_fallback(skip_openrouter=True)
+                if nxt:
+                    log.warning("%s: %s; falling back to %s", self.cfg.model, e, nxt.model)
+                    self.cfg = nxt
                     continue
                 break
             except RateLimited as e:          # free tiers: wait for the window, it does not count as a try
                 last = e
-                fb = os.environ.get("VDH_MODEL_FALLBACK", "")
                 daily = bool(re.search(r"per ?day|PerDay|daily", str(e), re.I))
-                if fb and fb != self.cfg.model and not fell_back and (daily or time.monotonic() - t0 > 180):
-                    # a daily quota will not reset in time, and a long limit costs the build its window:
-                    # each Gemini model has its own quota, so move this stage to the fallback model
-                    log.warning("%s quota exhausted (%s); falling back to %s", self.cfg.model,
-                                "daily" if daily else "limited >180s", fb)
-                    self.cfg = _prefixed(fb) or replace(self.cfg, model=fb)
-                    fell_back = True
-                    continue
+                if daily or time.monotonic() - t0 > 180:
+                    # a daily quota will not reset in time, and a long limit costs the build its window
+                    nxt = next_fallback()
+                    if nxt:
+                        log.warning("%s quota exhausted (%s); falling back to %s", self.cfg.model,
+                                    "daily" if daily else "limited >180s", nxt.model)
+                        self.cfg = nxt
+                        continue
                 if daily or time.monotonic() - t0 > 600:
                     break
                 log.info("%s rate limited; waiting %.0fs", self.cfg.model, e.wait_s)
