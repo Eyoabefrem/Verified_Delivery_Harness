@@ -27,7 +27,7 @@ import yaml
 from products._runtime import check_source
 
 from . import prompts
-from .cases import case_problems, load_cases, public, run_all
+from .cases import safety_failures, case_problems, load_cases, public, run_all
 from .models import BudgetExceeded, Killed, ModelError, ModelReply, TooLarge
 from .repo import ProductRepo
 from .routing import Router
@@ -69,6 +69,7 @@ LEGEND = """What the names mean:
 - no_calls.<tool>: the code called a tool the rules forbid in that situation
 - idempotency_key: a change was made without a key (only ctx.act adds one)
 - crash / load / health: the module raised, or could not be loaded
+- extra.<tool>: the code called a tool MORE often than the rules allow (acting twice): unsafe
 - repeat: the same check, run again in a fresh world, made different changes (the code depends on
   something other than its input, such as time, randomness or a counter outside ctx)
 If almost every check fails on the same names, look for one early-exit path that every delivery takes."""
@@ -263,13 +264,17 @@ class StageLoop:
         counts: dict[str, int] = {}
         for r in seen:
             if not r["passed"]:
-                feedback.append(f"check {r['id']} failed on: {', '.join(r['failed'])}")
+                rules = f" (rules {', '.join(r['rules'])})" if r.get("rules") else ""
+                feedback.append(f"check {r['id']}{rules} failed on: {', '.join(r['failed'])}")
                 for f in r["failed"]:
                     counts[f] = counts.get(f, 0) + 1
         if counts:
             feedback.insert(0, "Failures by kind (how many checks): " + ", ".join(
                 f"{k} x{v}" for k, v in sorted(counts.items(), key=lambda kv: -kv[1])) + "\n" + LEGEND)
-        ok = rate >= self.gate_min
+        unsafe = safety_failures(seen)
+        ok = rate >= self.gate_min and not unsafe     # safety failures block at any pass rate
+        if unsafe:
+            note += "; safety: " + ", ".join(unsafe)
         self._ledger("evaluate", route, t0, "pass" if ok else "fail",
                      note=note + ("; " + ", ".join(f"{k} x{v}" for k, v in counts.items()) if counts else ""))
         return ok, note, "\n".join(feedback)

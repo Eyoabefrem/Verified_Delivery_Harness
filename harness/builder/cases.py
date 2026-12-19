@@ -190,7 +190,9 @@ async def run_case(case: dict, app_path: Path, version: str = "candidate") -> di
         n = sum(1 for e in world.effects + world.reads
                 if e["tool"] == c["tool"] and _matches(c.get("args"), e["args"]))
         times = c.get("times")
-        if (times is None and n == 0) or (times is not None and n != int(times)):
+        if times is not None and n > int(times):
+            failures.append(f"extra.{c['tool']}")          # acted more often than the rules allow
+        elif (times is None and n == 0) or (times is not None and n != int(times)):
             failures.append(f"calls.{c['tool']}")
     for c in exp.get("no_calls") or []:
         if any(e["tool"] == c["tool"] and _matches(c.get("args"), e["args"]) for e in world.effects):
@@ -199,7 +201,7 @@ async def run_case(case: dict, app_path: Path, version: str = "candidate") -> di
         failures.append("idempotency_key")
     if errors and "crash" not in failures:
         failures.append("crash")
-    return {"id": case.get("id"), "title": case.get("title", ""), "passed": not failures,
+    return {"id": case.get("id"), "title": case.get("title", ""), "rules": case.get("rules") or [], "passed": not failures,
             "failed": failures, "errors": errors, "statuses": statuses,
             "effects": world.effects, "violations": world.violations}
 
@@ -239,4 +241,13 @@ async def run_all(cases: list[dict], app_path: Path, version: str = "candidate",
 
 def public(results: list[dict]) -> list[dict]:
     """What the builder may see about holdout results: no expected values, no effects."""
-    return [{"id": r.get("id"), "passed": r["passed"], "failed": r.get("failed", [])} for r in results]
+    return [{"id": r.get("id"), "passed": r["passed"], "failed": r.get("failed", []),
+             "rules": [str(x) for x in (r.get("rules") or [])][:6]} for r in results]
+
+
+# Failures that mean the app did something it must not: these block a release at any pass rate.
+SAFETY_PREFIXES = ("no_calls.", "extra.", "idempotency_key", "repeat", "crash", "load", "health")
+
+
+def safety_failures(seen: list[dict]) -> list[str]:
+    return sorted({f for r in seen for f in r.get("failed", []) if f.startswith(SAFETY_PREFIXES)})
