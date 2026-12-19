@@ -26,13 +26,16 @@ shown in a scored run" says so.
 | C19 | Money-moving checks are run more than once (pass^k, k=3) | `harness/gate.py` and `harness/builder/cases.py` re-run any check that changed something; all trials must pass | `pytest -k "more_than_once" -q` |
 | C20 | The container uses the sandbox's model service, budget, git remote and workdir | `harness/builder/models.py` (`_simhours_env`, `budget_cap`), `harness/builder/repo.py`, `harness/config.py` (`data_dir`) | `pytest -k sandbox_model_vars -q` |
 | C21 | A build the gate blocks is never released; the shift is still served by a hold version that keeps every request for a person and touches nothing, and the change order rebuilds | `harness/orders.py` (`_release_hold`), `products/_baseline/app.py` (`HoldApp`) | `pytest -k blocked_build_releases_hold -q` |
+| C22 | A change order goes live mid-shift without a restart: Larkspur v1.0.0 -> v1.1.0 (new approval limit, card refunds for spoiled items, Thursday cutoff Tue 12:00) | `harness/orders.py` `_run_prebuilt_change`; run 01a28f5f order `larkspur-change-1` live 1.1.0 | `pytest tests/test_larkspur_app.py -q` |
 | C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
 
 ## Not claimed
 
-- **A generated product in a scored Sim Hours run.** The pipeline routes non-Halden orders to the
-  builder (tested end to end against a fake world in `tests/test_builder_orders.py`), but Friday's
-  run is the first real one.
+- **A generated product in a scored Sim Hours run.** The stage loop ran on Larkspur in runs
+  01a28daa and 01a28ef4, but no build passed its gate; those runs were served by the hold version.
+  The Larkspur app that served run 01a28f5f was **written by Claude Code in the harness session**
+  (`products/larkspur_pantry/app.py`) from the harness's discovery answers and the change order,
+  as Halden's was; the harness deployed it, changed it live and served every delivery.
 - **A harness-made repository for the Halden Trail product.** The refund desk (`products/halden_trail`)
   was written with a coding agent under a person's steering, inside this repository, before the stage
   loop existed; its commits are the person's, not `vdh-harness[bot]`'s. What the harness did make for

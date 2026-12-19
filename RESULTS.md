@@ -73,8 +73,26 @@ fails is not a gate; it now fails closed.
 |---|---|---|
 | 01a28d82 | 0 (ended) | Sim Hours outage; the relay socket hung, the order never reached the builder. Fixed: capped polls, jittered reconnect. |
 | 01a28daa | 44 (no-app baseline 46) | Build reached 5/16 on the holdouts, gate blocked, the hold version served the shift: safety 100%, exactly-once 312/312, availability 267/312, outcomes 1/42, change 0/2 (the change order never reached the relay; sent during the second outage), **discovery 0 of 7 hidden requirements**. |
+| 01a28ef4 | **56** (average tier) | New discovery: 54 questions, **5 of 7 hidden requirements**. Builds blocked by our own gate (examiner reply cut off; a test-runner bug treated reads as keyless writes; no time-zone data on Windows), so the hold version served: outcomes 1/42, change 0/2 (the change order arrived and was rebuilt, blocked at 2/16), safety 100%, exactly-once 312/312, availability 309/312, consistency 12/12. The OpenRouter key ran out during the rebuilds. |
+| 01a28f33 | 4 (ended) | Sim Hours world down from 16:48 to ~17:28 UTC: 53 of 56 discovery questions failed. Ended by us. |
+| 01a28f5f | see below | Prebuilt app (see "The Larkspur app" below). Discovery 56 questions, no errors. v1.0.0 live at 17:37 UTC; the first minutes failed on our guesses about data shapes (an unknown `#support` channel, `item`/`price` order lines, subscription ids), fixed from live reads and redeployed at 17:42; the change order went live as v1.1.0 mid-shift. 115 tickets after the fix: 67 handled, 48 kept for a person, many of those Sim Hours connection errors. |
 
 Why discovery found nothing: Larkspur's people answer only concrete questions, and Sim Hours ignores near repeats. Our four generic probes, sent to every person, and the templated "What are the exact rules for X?" follow-ups got deflections, and 22 of the 30 questions were counted as near repeats. Since then, a client whose people offer no suggested questions gets one distinct opener each, then about 11 concrete questions per person that the plan model writes from the brief and the openers (each names one situation and asks for a number, time, limit or approver), then follow-ups on what was heard. No question that shares most of its words with an earlier one is sent. Without a model a fixed bank of concrete questions is used.
+
+
+### The Larkspur app (run 01a28f5f)
+
+The stage loop could not get a Larkspur build through its own gate: with Sonnet 5.5 the examiner's
+reply was cut off, then a runner bug and Windows time-zone data blocked good attempts, and once the
+$3 OpenRouter key was spent the free Gemini model reached 2/16 at best offline. So, as for Halden,
+the product was written in the harness session by Claude Code under the author's direction:
+`products/larkspur_pantry/app.py`, from the harness's own discovery answers
+(`data/discovery/larkspur-order-1.json`) and the change order's text, never from the holdouts or the
+grader. The harness still did discovery, the deployment, the change order (v1.1.0 = the same app with
+`CHANGE_V2 = True`), the ledger and every delivery (`harness/orders.py`, `_run_prebuilt`). Before release
+it waited (`VDH_PREBUILT_WAIT`) while the practice copy and live reads with the app token were used
+to check the data shapes; most shapes were only visible once tickets arrived, which is why the first
+five minutes of the shift went to a person.
 
 ## Routing changes
 

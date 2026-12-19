@@ -120,3 +120,8 @@ cases in `../vdh-holdouts` were written by a separate examiner: Gemini, in the A
 own session with only the `vdh-holdouts` folder open (never this repository), working from the brief and
 `docs/holdout_case_schema.md` only, following `docs/examiner_prompt.md`. The builder side (Claude Code)
 never read them; it sees only the gate's verdicts and failure names.
+
+The Larkspur Pantry app (`products/larkspur_pantry/app.py`) was also written in this session by
+Claude Code, from the harness's discovery answers and the change order, after the stage loop's
+builds were blocked by its gate and the model budget ran out (see `RESULTS.md`). With `VDH_PREBUILT=1`
+the harness deploys `products/<client>/app.py` for that client instead of building one.
