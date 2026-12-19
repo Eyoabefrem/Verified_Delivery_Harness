@@ -8,6 +8,7 @@ dependencies = [
   "uvicorn[standard]",
   "httpx",
   "pyyaml",
+  "tzdata",       # zoneinfo data on Windows (generated apps use Europe/Dublin etc.)
 ]
 
 [project.optional-dependencies]
