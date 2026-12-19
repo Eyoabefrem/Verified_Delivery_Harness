@@ -186,8 +186,15 @@ class StageLoop:
         notes: list[str] = []
         # A reply cut off at its token limit still holds the cases that closed: keep those,
         # and if too few survive ask once more for a smaller set.
-        for n in (16, 8):
-            reply, route = await self._ask("examine", prompts.examine_system(), prompts.examine_user(mold, tools, n))
+        # A last try on a second model (the plan stage's), still not the builder's: run 3's
+        # examiner returned nothing usable twice on a 20-rule mold.
+        for n, stage in ((16, "examine"), (8, "examine"), (10, "plan")):
+            try:
+                reply, route = await self._ask(stage, prompts.examine_system(), prompts.examine_user(mold, tools, n),
+                                               max_tokens=32000)
+            except Exception as e:  # noqa: BLE001
+                notes.append(f"{stage} model failed: {type(e).__name__}")
+                continue
             try:
                 got = prompts.extract_json(reply.text)
                 got = got if isinstance(got, list) else got.get("cases", [])

@@ -85,7 +85,7 @@ class OrderRunner:
         lazily by the channel."""
         out = []
         now = time.time()
-        for (okey,) in self.store._x("SELECT okey FROM orders WHERE state NOT IN ('live')").fetchall():
+        for (okey,) in self.store._x("SELECT okey FROM orders").fetchall():
             o = self.store.get_order(okey)
             exp = str((o.get("world") or {}).get("expires_at") or "")
             try:
@@ -93,7 +93,14 @@ class OrderRunner:
                 open_ = bool(exp) and datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp() > now
             except ValueError:
                 open_ = False
-            if open_ and (o["state"] != "failed" or "resume" in (o.get("note") or "")):
+            held = o["state"] == "live" and (o.get("note") or "").startswith("hold") and \
+                os.environ.get("VDH_REBUILD_HELD") == "1" and o.get("kind") == "new_product"
+            if held and open_:
+                self._stage(okey, "queued", "rebuilding a held release after restart")
+                self.start(okey)
+                out.append(okey)
+                continue
+            if open_ and o["state"] != "live" and (o["state"] != "failed" or "resume" in (o.get("note") or "")):
                 self._stage(okey, "queued", "resumed after restart")
                 self.start(okey)
                 out.append(okey)
@@ -358,7 +365,10 @@ class OrderRunner:
         release = self._release(o, pid, version, f"generated app; {res.gate_note}; {len(qa)} discovery answers; "
                                                  f"{res.attempts} implement attempt(s); build cost ${res.cost_usd:.4f}")
         release["commit_sha"] = res.commit
-        await factory.mark_build_complete(oid, release)
+        try:
+            await factory.mark_build_complete(oid, release)
+        except Exception as e:  # noqa: BLE001  already marked (a rebuild during the shift): the switch stands
+            log.warning("mark_build_complete for %s: %s", ok_, describe_error(e)[:200])
         self.store.update_order(ok_, state="live", stage="live", note=f"released {version}", release=release)
         self._ledger(o, "deploy", t0, "ok", f"live {version} (generated)")
 
@@ -379,7 +389,10 @@ class OrderRunner:
         release = self._release(o, pid, version, f"HOLD: gate blocked the generated app ({gate_note}); every "
                                                  f"request is kept for a person and no action is taken; "
                                                  f"{n_qa} discovery answers")
-        await factory.mark_build_complete(o["order_id"], release)
+        try:
+            await factory.mark_build_complete(o["order_id"], release)
+        except Exception as e:  # noqa: BLE001  already marked (a rebuild during the shift): the switch stands
+            log.warning("mark_build_complete for %s: %s", ok_, describe_error(e)[:200])
         self.store.update_order(ok_, state="live", stage="live", note=f"hold {version}: {gate_note}", release=release)
         self._ledger(o, "deploy", t0, "hold", f"live {version}; gate blocked: {gate_note}")
 
