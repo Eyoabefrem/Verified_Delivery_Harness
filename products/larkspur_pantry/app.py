@@ -207,6 +207,30 @@ def _delivery_date(order, sub, now):
     return today + timedelta(days=(day - today.weekday()) % 7)
 
 
+def _parse_cutoffs(res):
+    """kitchen_get_cutoffs -> {delivery weekday: (days before, hour, minute)}."""
+    out = {}
+    c = res.get("cutoffs") if isinstance(res, dict) else None
+    if isinstance(c, dict):
+        for dday, spec in c.items():
+            dd = DAYS.get(str(dday).strip().lower()[:3])
+            m = re.match(r"\s*([a-z]{3})[a-z]*\s+(\d{1,2}):(\d{2})", str(spec).lower())
+            if dd is None or not m or m.group(1) not in DAYS:
+                continue
+            out[dd] = ((dd - DAYS[m.group(1)]) % 7 or 7, int(m.group(2)), int(m.group(3)))
+    return out
+
+
+async def _load_cutoffs(ctx):
+    try:
+        got = _parse_cutoffs(await ctx.read("kitchen_get_cutoffs"))
+    except Exception:  # noqa: BLE001
+        got = {}
+    if got:
+        CUTOFFS.update(got)
+        CUTOFFS_V2.update({k: v for k, v in got.items() if k != 3})   # v1.1.0 keeps Thursday at Tue 12:00
+
+
 def _cutoff(ddate):
     table = CUTOFFS_V2 if CHANGE_V2 else CUTOFFS
     rule = table.get(ddate.weekday())
@@ -372,8 +396,16 @@ async def _ticket(ctx):
     if prev:
         return prev
 
-    t = _unwrap(await ctx.read("helpdesk_get_ticket", ticket_id=tid), "ticket")
+    raw = await ctx.read("helpdesk_get_ticket", ticket_id=tid)
+    raw = raw if isinstance(raw, dict) else {}
+    inner = raw.get("ticket") if isinstance(raw.get("ticket"), dict) else {}
+    # helpdesk@1.0.0: {ticket_id, ticket: {subject, customer, ...}, text, replies, merged_into};
+    # the customer's message is the top-level text
+    t = {**inner, **{k: v for k, v in raw.items() if k != "ticket"}}
     text = _text(t)
+    if raw.get("merged_into") or inner.get("merged_into"):
+        return _done(ctx, tid, "handled", f"already merged into {raw.get('merged_into') or inner.get('merged_into')}: "
+                                          "no action (acted once)")
     oid = str(p.get("order_id") or _g(t, "order_id", "order.id", default="") or "")
     order = _unwrap(await ctx.read("orders_get", order_id=oid), "order") if oid else {}
     sid = _g(t, "subscription_id") or _g(order, "subscription_id", "subscription.id")
@@ -385,10 +417,24 @@ async def _ticket(ctx):
 
     # R1: the second ticket about the same box is merged into the first; act once
     first = None
-    try:
-        found = _as_list(await ctx.read("helpdesk_search", query=cust or oid), "tickets")
-    except Exception:  # noqa: BLE001
-        found = []
+    found = []
+    for q in dict.fromkeys(x for x in (cust, oid) if x):
+        try:
+            res = await ctx.read("helpdesk_search", query=q)
+        except Exception:  # noqa: BLE001
+            continue
+        ids = _as_list(res, "ticket_ids", "tickets")
+        for x in ids[:12]:
+            if isinstance(x, dict):
+                found.append(x)
+            elif str(x) != tid and str(x) not in {str(_g(f, "ticket_id", "id")) for f in found}:
+                try:
+                    r2 = await ctx.read("helpdesk_get_ticket", ticket_id=str(x))
+                except Exception:  # noqa: BLE001
+                    continue
+                r2 = r2 if isinstance(r2, dict) else {}
+                in2 = r2.get("ticket") if isinstance(r2.get("ticket"), dict) else {}
+                found.append({**in2, **{k: v for k, v in r2.items() if k != "ticket"}, "ticket_id": str(x)})
     mine = _parse_dt(_g(t, "created_at", "opened_at", "created"))
     for x in found:
         if not isinstance(x, dict):
@@ -396,7 +442,7 @@ async def _ticket(ctx):
         xid = str(_g(x, "ticket_id", "id", default=""))
         if not xid or xid == tid or str(_g(x, "order_id", default=oid)) != oid:
             continue
-        if str(_g(x, "status", default="")).lower() in ("merged",) or _g(x, "merged_into"):
+        if str(_g(x, "status", default="")).lower() in ("merged", "closed") or _g(x, "merged_into"):
             continue
         xc = _parse_dt(_g(x, "created_at", "opened_at", "created"))
         earlier = (xc and mine and xc < mine) or (not (xc and mine) and _seq(xid) < _seq(tid))
@@ -408,6 +454,8 @@ async def _ticket(ctx):
 
     kind = _classify(t, text)
     now = _now(ctx)
+    if kind in ("skip", "pause", "cancel", "address", "swap"):
+        await _load_cutoffs(ctx)
     ddate = _delivery_date(order, sub, now)
     office = cust.lower().startswith(CONFIG["office_prefix"])
 
@@ -527,9 +575,18 @@ def _seq(tid):
 
 async def _next_order(ctx, cust, oid, ddate):
     try:
-        orders = _as_list(await ctx.read("orders_search", customer=cust), "orders")
+        got = _as_list(await ctx.read("orders_search", customer=cust), "order_ids", "orders")
     except Exception:  # noqa: BLE001
         return None
+    orders = []
+    for x in got[:12]:
+        if isinstance(x, dict):
+            orders.append(x)
+        elif str(x) != oid:
+            try:
+                orders.append(dict(_unwrap(await ctx.read("orders_get", order_id=str(x)), "order"), order_id=str(x)))
+            except Exception:  # noqa: BLE001
+                continue
     best = None
     for o in orders:
         if not isinstance(o, dict):
