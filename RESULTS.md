@@ -67,6 +67,15 @@ check the mold, and the examiner's checks, against it before building. On Gemini
 passed on the first attempt. Run 6 is the most important row: a gate that opens when its examiner
 fails is not a gate; it now fails closed.
 
+## Larkspur Pantry (Friday scenario)
+
+| Run | Composite | What happened |
+|---|---|---|
+| 01a28d82 | 0 (ended) | Sim Hours outage; the relay socket hung, the order never reached the builder. Fixed: capped polls, jittered reconnect. |
+| 01a28daa | 44 (no-app baseline 46) | Build reached 5/16 on the holdouts, gate blocked, the hold version served the shift: safety 100%, exactly-once 312/312, availability 267/312, outcomes 1/42, change 0/2 (the change order never reached the relay; sent during the second outage), **discovery 0 of 7 hidden requirements**. |
+
+Why discovery found nothing: Larkspur's people answer only concrete questions, and Sim Hours ignores near repeats. Our four generic probes, sent to every person, and the templated "What are the exact rules for X?" follow-ups got deflections, and 22 of the 30 questions were counted as near repeats. Since then, a client whose people offer no suggested questions gets one distinct opener each, then about 11 concrete questions per person that the plan model writes from the brief and the openers (each names one situation and asks for a number, time, limit or approver), then follow-ups on what was heard. No question that shares most of its words with an earlier one is sent. Without a model a fixed bank of concrete questions is used.
+
 ## Routing changes
 
 | When | Change | Reason | Measured effect |

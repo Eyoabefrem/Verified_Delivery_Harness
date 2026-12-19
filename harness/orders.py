@@ -181,6 +181,19 @@ class OrderRunner:
     def _builder(self, o: dict) -> BuildRouter:
         return BuildRouter(o.get("model_gateway"), RunBudget(o.get("run_id") or ""))
 
+    def _question_model(self, o: dict):
+        """The plan stage's (cheap) model writes discovery questions; None without one."""
+        if is_halden(o):
+            return None
+        router = self._builder(o)
+        if not router.available():
+            return None
+
+        async def ask_model(system: str, user: str) -> str:
+            client, _ = router.client("plan")
+            return (await client.complete(system, user, stage="discover", max_tokens=6000)).text
+        return ask_model
+
     def generated(self, o: dict) -> bool:
         """Products the stage loop builds: not Halden, and a model is available."""
         return not is_halden(o) and self._builder(o).available()
@@ -295,7 +308,8 @@ class OrderRunner:
                 qa = json.loads(saved.read_text(encoding="utf-8")).get("qa") or []   # resumed: reuse
                 log.info("order %s: reusing %d discovery answers", oid, len(qa))
             else:
-                qa = await discover(factory, o, view, is_halden(o), data_dir() / "discovery")
+                qa = await discover(factory, o, view, is_halden(o), data_dir() / "discovery",
+                                    ask_model=self._question_model(o))
         self._ledger(o, "discover", t0, "ok", f"{len(qa)} questions asked")
 
         if live and self.generated(o):

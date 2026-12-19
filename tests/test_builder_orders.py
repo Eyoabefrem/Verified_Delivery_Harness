@@ -51,6 +51,8 @@ def script_for(codes):
     codes = list(codes)
 
     def f(stage, system, user):
+        if stage == "discover":
+            return '[{"persona": "ana", "question": "How many paid months before a pause?"}]'
         if stage == "analyse":
             m = dict(MOLD)
             if "CHANGE ORDER" in user:

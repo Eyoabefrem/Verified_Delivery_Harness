@@ -39,3 +39,50 @@ async def test_discovery_follows_topics_and_rule_gaps(tmp_path):
     for rule in ("R1", "R3", "R5", "R6", "R10", "R12"):
         assert rule in answers, rule
     assert len(qa) <= 56 and (tmp_path / "o1.json").exists()
+
+
+class ConcreteWorld:
+    """Larkspur-like: no suggested questions; vague questions get a deflection."""
+    KNOW = {"declan": {"cutoff": "K1 Changes close Thursday 12:00 for next week's box."},
+            "aoife": {"spoiled": "A2 Spoiled items: store credit up to EUR 15, above that Aoife approves."}}
+
+    def __init__(self):
+        self.asked = []
+
+    async def ask_person(self, pid, q):
+        self.asked.append((pid, q))
+        for k, a in self.KNOW.get(pid, {}).items():
+            if k in q.lower():
+                return a
+        return "Ask me about anything specific."
+
+
+async def test_open_discovery_asks_model_questions_and_skips_near_repeats(tmp_path):
+    from harness.discovery import near_repeat
+    w = ConcreteWorld()
+    view = {"personas": [{"id": "declan", "role": "kitchen"}, {"id": "aoife", "role": "accounts"}],
+            "scenario": {"instruction_md": "Build a box desk."}}
+    calls = []
+
+    async def model(system, user):
+        calls.append(user)
+        if len(calls) == 1:
+            return ('[{"persona": "declan", "question": "What is the cutoff for skipping next week?"},'
+                    ' {"persona": "declan", "question": "What is the cutoff for skipping next week??"},'
+                    ' {"persona": "aoife", "question": "How much do we give back for a spoiled yogurt?"}]')
+        return '[{"persona": "aoife", "question": "Who approves a spoiled item credit above the limit?"}]'
+
+    qa = await discover(w, {"order_id": "o2"}, view, halden=False, out_dir=tmp_path, ask_model=model)
+    answers = " ".join(x["answer"] for x in qa)
+    assert "K1" in answers and "A2" in answers
+    qs = [q for _, q in w.asked]
+    assert len(calls) == 2 and len(qs) == len(set(qs))
+    for i, q in enumerate(qs):                      # nothing sent is a near repeat of an earlier one
+        assert not near_repeat(q, [p for (pp, p) in w.asked[:i] if pp == w.asked[i][0]]), q
+
+
+async def test_open_discovery_without_model_uses_concrete_bank(tmp_path):
+    w = ConcreteWorld()
+    view = {"personas": [{"id": "declan"}, {"id": "aoife"}]}
+    qa = await discover(w, {"order_id": "o3"}, view, halden=False, out_dir=tmp_path)
+    assert "K1" in " ".join(x["answer"] for x in qa) and 4 < len(qa) <= 56

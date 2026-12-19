@@ -12,6 +12,7 @@ import logging
 import re
 import time
 from pathlib import Path
+from typing import Awaitable, Callable
 
 import yaml
 
@@ -75,6 +76,26 @@ GENERIC_PROBES = [
     "What should always go to a person instead of being decided by the software?",
     "What exceptions or edge cases do new staff usually get wrong in your area?",
 ]
+# Concrete questions for a client whose people answer only specific questions.
+# Used when no model is available to write them; each names one situation.
+FALLBACK_BANK = [
+    "What is the cutoff day and time for a customer to skip or change next week's delivery?",
+    "If a customer asks to pause after the cutoff, what do we do with the box already being packed?",
+    "How long can a subscription be paused, and is there a maximum number of pauses?",
+    "When a customer cancels, do they get a refund for a box already charged?",
+    "What do we check before changing a delivery address, and does it apply to this week's box?",
+    "Which meal swaps are allowed, and are allergen swaps treated differently?",
+    "When an item is missing from a box, do we refund it, give store credit, or resend it?",
+    "For a spoiled or damaged item, do we need a photo, and how much do we give back?",
+    "Above what amount does a refund or credit need someone's approval, and who approves it?",
+    "Which payment method does a refund go back to, and how long does settlement take?",
+    "Is there a limit on how many complaints or refunds one customer can get in a month?",
+    "Do office or business customers get invoices instead of card refunds?",
+    "What has to happen in the kitchen system when a box is skipped, paused or cancelled?",
+    "What must the Monday 09:00 packing report contain, and who reads it?",
+    "Which tickets must go to a person instead of being answered automatically?",
+    "Which team chat channel should the app post to, and what should a post say?",
+]
 TOPIC_RE = re.compile(r"ask me about ([^.?!]+)", re.I)
 RULE_RE = re.compile(r"\b([A-Z]{1,2})(\d{1,2})\b")
 
@@ -92,8 +113,95 @@ def _topics(answer: str) -> list[str]:
     return out
 
 
-async def discover(world: World, order: dict, view, halden: bool, out_dir: Path) -> list[dict]:
+def _words(q: str) -> set[str]:
+    stop = {"the", "a", "an", "and", "or", "of", "to", "for", "in", "on", "is", "are", "do", "we",
+            "what", "how", "when", "which", "who", "does", "it", "be", "with", "should", "our", "your",
+            "you", "i", "can", "if", "that", "this", "there", "any", "about"}
+    return {w for w in re.findall(r"[a-z0-9]+", q.lower()) if w not in stop}
+
+
+def near_repeat(q: str, earlier: list[str], limit: float = 0.6) -> bool:
+    """True when q shares most of its words with an earlier question (Sim Hours
+    ignores near repeats: run 2 lost 22 of 30 questions to it)."""
+    w = _words(q)
+    for e in earlier:
+        o = _words(e)
+        if w and o and len(w & o) / len(w | o) >= limit:
+            return True
+    return False
+
+
+def _brief(view) -> str:
+    sc = view.get("scenario") if isinstance(view, dict) else None
+    return str((sc or {}).get("instruction_md") or "")[:3000]
+
+
+def _role(p: dict) -> str:
+    return str(p.get("display_name") or p.get("role") or _pid(p))
+
+
+def _json_list(text: str) -> list:
+    m = re.search(r"\[.*\]|\{.*\}", text or "", re.S)
+    if not m:
+        return []
+    try:
+        v = json.loads(m.group(0))
+    except ValueError:
+        return []
+    return v if isinstance(v, list) else [v]
+
+
+QUESTION_SYSTEM = (
+    "You plan discovery interviews for software that a client's team will rely on. "
+    "The client's people answer only concrete, specific questions: a vague question "
+    "('what rules apply?', 'what are the exact rules for X?') gets a polite deflection, "
+    "and a question worded like an earlier one is ignored. Write questions that each name "
+    "one real situation, with its specific nouns (e.g. a missing item, a spoiled item, a "
+    "skipped delivery, a cutoff time, an approval limit, an invoice), and ask for the exact "
+    "number, time, limit, exception or who decides. Every question must differ in subject "
+    "and wording from every other. Reply with JSON only.")
+
+
+async def _plan_questions(ask_model, view, people: list[dict], opened: list[dict], n: int) -> dict[str, list[str]]:
+    who = "\n".join(f"- {_pid(p)}: {_role(p)}" for p in people)
+    heard = "\n".join(f"- {x['persona']} was asked: {x['question']}\n  answered: {x['answer']}"
+                       for x in opened)
+    user = (f"Brief:\n{_brief(view)}\n\nPeople:\n{who}\n\nWhat they said so far:\n{heard}\n\n"
+            f"Write {n} questions for each person, about the part of the work their role and "
+            "answers say they own; cover every kind of ticket and job in the brief between them. "
+            'JSON: [{"persona": "<id>", "question": "..."}]')
+    out: dict[str, list[str]] = {}
+    for x in _json_list(await ask_model(QUESTION_SYSTEM, user)):
+        if isinstance(x, dict) and x.get("persona") and x.get("question"):
+            out.setdefault(str(x["persona"]), []).append(str(x["question"]))
+    return out
+
+
+async def _follow_ups(ask_model, view, people: list[dict], qa: list[dict], n: int) -> list[tuple[str, str]]:
+    who = "\n".join(f"- {_pid(p)}: {_role(p)}" for p in people)
+    heard = "\n".join(f"- {x['persona']}: Q {x['question']}\n  A {x['answer']}" for x in qa)
+    user = (f"Brief:\n{_brief(view)}\n\nPeople:\n{who}\n\nInterview so far:\n{heard}\n\n"
+            f"Write up to {n} follow-up questions. Prefer: an answer that named a rule but not its "
+            "number, limit or exception; an answer that pointed to someone else; a kind of ticket or "
+            "job in the brief nobody has explained yet; what to do when two rules clash. Do not "
+            'repeat anything already asked. JSON: [{"persona": "<id>", "question": "..."}]')
+    return [(str(x["persona"]), str(x["question"])) for x in _json_list(await ask_model(QUESTION_SYSTEM, user))
+            if isinstance(x, dict) and x.get("persona") and x.get("question")]
+
+
+OPENERS = [
+    "Which customer requests or jobs land on your desk, and which ones go wrong most often?",
+    "What do you need this box desk to get right for your team every single time?",
+    "Tell me about the last ticket or job that caused trouble for you, and what should have happened.",
+    "Which decisions in your area must a person make rather than the software, and above what amount or in what case?",
+]
+
+
+async def discover(world: World, order: dict, view, halden: bool, out_dir: Path,
+                   ask_model: Callable[[str, str], Awaitable[str]] | None = None) -> list[dict]:
     people = _people(view)
+    if not halden and people and not any(p.get("suggested_questions") for p in people):
+        return await _discover_open(world, order, view, out_dir, ask_model)
     ids = [_pid(p) for p in people]
     qa: list[dict] = []
     asked: set[tuple[str, str]] = set()
@@ -155,8 +263,74 @@ async def discover(world: World, order: dict, view, halden: bool, out_dir: Path)
             if not ids or q["ask"] in ids:
                 await ask(q["ask"], str(q["question"]), q["id"])
 
+    return _save(order, view, qa, out_dir)
+
+
+def _save(order: dict, view, qa: list[dict], out_dir: Path) -> list[dict]:
     out_dir.mkdir(parents=True, exist_ok=True)
     (out_dir / f"{order['order_id']}.json").write_text(
         json.dumps({"order_id": order["order_id"], "client": order.get("client_name"),
                     "view": view, "qa": qa}, indent=2, default=str), encoding="utf-8")
     return qa
+
+
+async def _discover_open(world: World, order: dict, view, out_dir: Path,
+                         ask_model: Callable[[str, str], Awaitable[str]] | None) -> list[dict]:
+    """A client with no suggested questions: one distinct opener each, then
+    concrete questions a model writes from the brief and the openers, then
+    follow-ups on what was heard. Near repeats are never sent."""
+    people = _people(view)
+    ids = [_pid(p) for p in people]
+    qa: list[dict] = []
+    budget = {"left": MAX_QUESTIONS}
+
+    async def ask(persona: str, q: str, topic: str) -> str:
+        q = " ".join(str(q).split())[:500]
+        if persona not in ids or budget["left"] <= 0 or not q:
+            return ""
+        mine = [x["question"] for x in qa if x["persona"] == persona]
+        if near_repeat(q, mine) or near_repeat(q, [x["question"] for x in qa], 0.8):
+            log.info("skipped near repeat for %s: %s", persona, q[:80])
+            return ""
+        budget["left"] -= 1
+        try:
+            a = _answer_text(await world.ask_person(persona, q))
+        except Exception as e:  # noqa: BLE001
+            a = f"<error: {type(e).__name__}: {e}>"
+        qa.append({"persona": persona, "topic": topic, "question": q, "answer": a, "at": time.time()})
+        log.info("asked %s [%s]: %s -> %s", persona, topic, q[:80], a[:160].replace("\n", " "))
+        return a
+
+    # 1. one opener each, worded differently per person
+    for i, pid in enumerate(ids):
+        await ask(pid, OPENERS[i % len(OPENERS)], "opener")
+
+    # 2. concrete questions per person (model, else the bank split by role words)
+    per = max(3, (MAX_QUESTIONS - len(qa) - 14) // max(1, len(ids)))
+    plan: dict[str, list[str]] = {}
+    if ask_model is not None:
+        try:
+            plan = await _plan_questions(ask_model, view, people, list(qa), per)
+        except Exception as e:  # noqa: BLE001
+            log.warning("discovery question plan failed: %s", e)
+    if not plan:
+        for j, q in enumerate(FALLBACK_BANK):
+            plan.setdefault(ids[j % len(ids)], []).append(q) if ids else None
+    for x in qa:                                   # topics a person offered
+        for t in _topics(x["answer"])[:3]:
+            plan.setdefault(x["persona"], []).append(
+                f"Give me one real example about {t}: what happened, and what exactly should we have done?")
+
+    async def run_person(pid: str) -> None:
+        for q in plan.get(pid, [])[:per + 2]:
+            await ask(pid, q, "concrete")
+    await asyncio.gather(*(run_person(pid) for pid in ids))
+
+    # 3. follow-ups on what was heard
+    if ask_model is not None and budget["left"] > 0:
+        try:
+            for pid, q in await _follow_ups(ask_model, view, people, list(qa), budget["left"]):
+                await ask(pid, q, "follow-up")
+        except Exception as e:  # noqa: BLE001
+            log.warning("discovery follow-ups failed: %s", e)
+    return _save(order, view, qa, out_dir)
