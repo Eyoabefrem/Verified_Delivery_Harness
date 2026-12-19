@@ -512,6 +512,11 @@ class ModelClient:
         if "openrouter.ai" in base:
             await openrouter_guard(self.cfg.api_key, self.budget.run_id)
             body["usage"] = {"include": True}     # OpenRouter reports the call's real cost
+            # Seen live: Claude Sonnet 5.5 thinks by default and its thinking shares max_tokens, so
+            # four implement replies stopped at 16 000 tokens with no code. Keep thinking small.
+            effort = os.environ.get("VDH_REASONING_EFFORT", "low")
+            if effort and effort != "default":
+                body["reasoning"] = {"effort": effort, "exclude": True}
         try:
             async with httpx.AsyncClient(timeout=self.timeout_s) as c:
                 r = await c.post(url, json=body, headers={"Authorization": f"Bearer {self.cfg.api_key}"})
