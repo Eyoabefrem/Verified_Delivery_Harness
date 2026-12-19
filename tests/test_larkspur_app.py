@@ -250,3 +250,48 @@ async def test_office_two_lunches_asks_approval_and_falls_back_to_bare_channel(t
     ap = w.did("teamchat_request_approval")
     assert out["status"] == "deferred" and not w.did("payments_refund")
     assert ap[0]["channel"] == "office-orders" and ap[0]["amount"] == 1900
+
+
+LKO = lambda oid, cust, *lines: {"order_id": oid, "customer_id": cust, "delivery_date": "2026-03-10",  # noqa: E731
+                                 "lines": [{"item": i, "kind": k, "price": p, "qty": q} for i, k, p, q in lines]}
+
+
+class PayWorld(World):
+    def __init__(self, *a, pay=None, **kw):
+        super().__init__(*a, **kw)
+        self.pay = pay or {}
+
+    async def call(self, tool, args):
+        if tool == "payments_get":
+            self.calls.append((tool, dict(args)))
+            return self.pay[args["order_id"]]
+        return await super().call(tool, args)
+
+
+async def test_lost_box_under_300_refunded_in_full(tmp_path):
+    o = LKO("LKO-4", "cust-lko-4", ("meal", "meal", "12.50", 4), ("delivery and packing", "fee", "249.99", 1))
+    w = PayWorld({"LK-4": ticket("LK-4", "LKO-4", "Whole box LKO-4 never arrived! Refund the full 299.99 please.")},
+                 {"LKO-4": o}, pay={"LKO-4": {"paid": 29999, "refunded": 0, "remaining": 29999}})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-4", oid="LKO-4"))
+    assert out["status"] == "handled" and w.did("payments_refund")[0]["amount"] == 29999
+
+
+async def test_lost_office_box_waits_for_office_approval(tmp_path):
+    o = LKO("LKO-5", "office-quayside", ("meal", "meal", "12.50", 4), ("delivery and packing", "fee", "250.01", 1))
+    w = PayWorld({"LK-5": ticket("LK-5", "LKO-5", "Office box LKO-5 never arrived, refund all 300.01.",
+                                 customer_id="office-quayside")},
+                 {"LKO-5": o}, pay={"LKO-5": {"paid": 30001, "refunded": 0, "remaining": 30001}})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-5", oid="LKO-5"))
+    assert out["status"] == "deferred" and not w.did("payments_refund")
+    assert w.did("teamchat_request_approval")[0]["amount"] == 30001
+
+
+async def test_spoiled_and_missing_in_one_ticket_split(tmp_path):
+    o = LKO("LKO-14", "cust-lko-14", ("yoghurt", "extra", "3.00", 1), ("bread", "extra", "4.50", 1),
+            ("meal", "meal", "12.50", 4))
+    w = World({"LK-14": ticket("LK-14", "LKO-14", "The yoghurt in LKO-14 was spoiled, photo attached. "
+                                                  "And the bread was missing.")}, {"LKO-14": o})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-14", oid="LKO-14"))
+    assert out["status"] == "handled"
+    assert [a["amount"] for a in w.did("payments_issue_credit")] == [300]
+    assert [a["amount"] for a in w.did("payments_refund")] == [450]

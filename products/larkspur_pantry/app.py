@@ -188,6 +188,21 @@ def _claim_total(text, hits, line, price):
     return price * qty
 
 
+def _split_claims(text, named):
+    """A ticket naming one item as spoiled and another as missing: [(kind, line), ...]."""
+    if len(named) < 2:
+        return None
+    out = []
+    for sent in re.split(r"(?<=[.!?])\s+|\band\b", text):
+        k = "spoiled" if re.search(r"spoil|rotten|mou?ldy|gone off|damaged", sent, re.I) else \
+            ("missing" if re.search(r"missing|wasn.?t in|left out|didn.?t (get|come)", sent, re.I) else None)
+        for ln in named:
+            if k and (" " + _norm(_name(ln)) + " ") in (" " + _norm(sent) + " ") and ln not in [x for _, x in out]:
+                out.append((k, ln))
+    kinds = {k for k, _ in out}
+    return out if len(out) >= 2 and kinds == {"spoiled", "missing"} else None
+
+
 def _iso_week(d):
     y, w, _ = d.isocalendar()
     return f"{y}-W{w:02d}"
@@ -279,6 +294,9 @@ def _classify(t, text):
             return key
     x = text.lower()
     # a meal with a declared allergen was packed and the customer asks for their money back
+    if re.search(r"never (arrived|came|turned up|got here)|did(n.?t| not) arrive|wasn.?t delivered|not delivered|"
+                 r"(whole|entire) box (is |was )?(missing|lost)", x):
+        return "lost"
     if re.search(r"allerg", x) and re.search(r"refund|money back|charge", x) and not re.search(r"\bswap\b|instead of", x):
         return "allergen"
     if re.search(r"\bmissing\b|wasn.?t in|was not in|not in (my|the) box|didn.?t (get|receive|come)|left out|forgot", x):
@@ -505,6 +523,54 @@ async def _ticket(ctx):
     office = cust.lower().startswith(CONFIG["office_prefix"])
 
     plan = {"order_id": oid, "subscription_id": sid, "kind": kind}
+
+    if kind == "lost":
+        amount = None
+        try:
+            pay = await ctx.read("payments_get", order_id=oid)
+            amount = _g(pay, "remaining", "paid")
+        except Exception:  # noqa: BLE001
+            pass
+        if not isinstance(amount, int) or amount <= 0:
+            amount = _cents(_g(order, "total"), "total_cents") if isinstance(_g(order, "total"), int) else None
+        if not amount:
+            return await _hand_to_person(ctx, tid, "lost box: could not tell what was paid")
+        plan.update(action="refund", amount=amount, meal="whole box", reason="box never arrived")
+        needs = ("office", CONFIG["office_channel"]) if office else \
+            (("accounts", CONFIG["accounts_channel"]) if amount >= CONFIG["refund_approval_cents"] else None)
+        if needs:
+            await _approval(ctx, tid, needs[1], f"Refund: ticket {tid}, order {oid}, whole box never arrived, "
+                                                f"EUR {amount / 100:.2f}", amount,
+                            f"box never arrived; {needs[0]} approval needed", plan)
+            await _reply(ctx, tid, "We're sorry your box didn't arrive. We've asked our team to approve the refund "
+                                   "and will confirm shortly.", "reply-approval")
+            await _status(ctx, tid, "deferred")
+            return _done(ctx, tid, "deferred", f"refund EUR {amount / 100:.2f} (lost box) waits for {needs[0]} approval")
+        await _apply(ctx, tid, plan)
+        await _reply(ctx, tid, f"We're sorry your box didn't arrive. We've refunded EUR {amount / 100:.2f} to your card.")
+        await _status(ctx, tid, "handled")
+        return _done(ctx, tid, "handled", f"refund EUR {amount / 100:.2f} for a box that never arrived")
+
+    if kind in ("missing", "spoiled") and not office:
+        mixed = _split_claims(text, [h for h in _mentioned(_lines(order), text) if _norm(_name(h)) not in GENERIC])
+        if mixed:
+            done = []
+            for k2, ln in mixed:
+                amt = _price(ln)
+                if k2 == "spoiled" and not _has_photo(t, text):
+                    continue
+                card2 = k2 == "missing" or CHANGE_V2
+                p2 = dict(plan, kind=k2, action="refund" if card2 else "credit", amount=amt, meal=_name(ln),
+                          reason=f"{k2} item: {_name(ln)}")
+                await ctx.act("payments_refund" if card2 else "payments_issue_credit",
+                              f"{tid}:{p2['action']}:{_norm(_name(ln))}", order_id=oid, amount=int(amt),
+                              reason=p2["reason"])
+                done.append(f"EUR {amt / 100:.2f} {'refunded to your card' if card2 else 'store credit'} "
+                            f"for the {_name(ln)}")
+            if done:
+                await _reply(ctx, tid, "Sorry about that. We've put it right: " + "; ".join(done) + ".")
+                await _status(ctx, tid, "handled")
+                return _done(ctx, tid, "handled", "split claim: " + "; ".join(done))
 
     if kind in ("missing", "spoiled", "allergen"):
         lines = _lines(order)
