@@ -79,6 +79,26 @@ class OrderRunner:
         self._minor: dict[str, int] = {}
         self._pollers: dict[str, asyncio.Task] = {}
 
+    def resume_open(self) -> list[str]:
+        """After a restart: start again every order that has not finished (or that crashed) while
+        its world is still open. A finished order (live) is left alone; its product is restored
+        lazily by the channel."""
+        out = []
+        now = time.time()
+        for (okey,) in self.store._x("SELECT okey FROM orders WHERE state NOT IN ('live')").fetchall():
+            o = self.store.get_order(okey)
+            exp = str((o.get("world") or {}).get("expires_at") or "")
+            try:
+                from datetime import datetime
+                open_ = bool(exp) and datetime.fromisoformat(exp.replace("Z", "+00:00")).timestamp() > now
+            except ValueError:
+                open_ = False
+            if open_ and (o["state"] != "failed" or "resume" in (o.get("note") or "")):
+                self._stage(okey, "queued", "resumed after restart")
+                self.start(okey)
+                out.append(okey)
+        return out
+
     def start(self, order_id: str) -> None:
         if order_id in self._tasks:
             return
@@ -251,7 +271,12 @@ class OrderRunner:
         if live:
             view = await factory.view()
             data_dir().mkdir(parents=True, exist_ok=True)
-            qa = await discover(factory, o, view, is_halden(o), data_dir() / "discovery")
+            saved = data_dir() / "discovery" / f"{oid}.json"
+            if saved.exists() and saved.stat().st_mtime >= float(o.get("created_at") or 0):
+                qa = json.loads(saved.read_text(encoding="utf-8")).get("qa") or []   # resumed: reuse
+                log.info("order %s: reusing %d discovery answers", oid, len(qa))
+            else:
+                qa = await discover(factory, o, view, is_halden(o), data_dir() / "discovery")
         self._ledger(o, "discover", t0, "ok", f"{len(qa)} questions asked")
 
         if live and self.generated(o):
@@ -283,7 +308,12 @@ class OrderRunner:
         t0 = time.time()
         schemas = await self._schemas(o["world"] or {})
         version = "1.0.0"
-        res = await self._build(o, pid, version, o.get("request_text") or "", qa, schemas)
+        try:
+            res = await self._build(o, pid, version, o.get("request_text") or "", qa, schemas)
+        except Exception as e:  # noqa: BLE001  a crash in a stage must not cost the run its shift
+            log.exception("build of %s crashed", pid)
+            from types import SimpleNamespace
+            res = SimpleNamespace(passed=False, gate_note=f"build crashed: {type(e).__name__}: {str(e)[:120]}", mold={})
         if not res.passed:
             await self._release_hold(o, factory, pid, res, qa, schemas, t0)
             return

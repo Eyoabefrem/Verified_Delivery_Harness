@@ -233,6 +233,10 @@ async def main() -> None:
         raise SystemExit("SIMHOURS_RELAY_KEY missing or not a swrelay key (.env)")
     relay = Relay(url, key)
     log.info("relay worker starting: %d pollers -> %s", POLLERS, url)
+    from .server import RUNNER
+    resumed = RUNNER.resume_open()
+    if resumed:
+        log.warning("resumed %d unfinished order(s): %s", len(resumed), resumed)
     await asyncio.gather(*(relay.poller(i + 1) for i in range(POLLERS)))
 
 

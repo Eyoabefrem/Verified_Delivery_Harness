@@ -158,7 +158,19 @@ class StageLoop:
         t0 = time.time()
         self.on_stage("plan", "planning handlers")
         reply, route = await self._ask("plan", prompts.plan_system(), prompts.plan_user(mold, tools))
-        plan = prompts.extract_json(reply.text)
+        try:
+            plan = prompts.extract_json(reply.text)
+        except ValueError:
+            # seen live: the plan model returned broken JSON. Ask once more, then build without a
+            # plan: implement works from the mold alone (its lean prompt drops the plan anyway).
+            try:
+                reply, route = await self._ask("plan", prompts.plan_system(), prompts.plan_user(mold, tools)
+                                               + "\n\nYour last reply was not valid JSON. Reply with one short, valid JSON object only.")
+                plan = prompts.extract_json(reply.text)
+            except (ValueError, ModelError):
+                plan = {"handlers": [], "note": "plan unavailable (invalid JSON twice); implement works from the mold"}
+        if not isinstance(plan, dict):
+            plan = {"handlers": plan if isinstance(plan, list) else []}
         self.repo.write(f"plan/plan.v{version}.json", json.dumps(plan, indent=1))
         sha = self.repo.commit(f"#{issue} plan: handlers for v{version}", self.run_id, self.order_id)
         self._ledger("plan", route, t0, "ok", reply, sha, f"{len(plan.get('handlers', []))} handlers")
