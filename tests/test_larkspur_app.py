@@ -220,3 +220,33 @@ async def test_meal_with_declared_allergen_is_refunded_to_card(tmp_path):
                                                  "Refund it please.")}, {"LRO-1": ORDER})
     out = await app(w, tmp=tmp_path).handle(deliver("LK-19"))
     assert out["status"] == "handled" and w.did("payments_refund")[0]["amount"] == 950
+
+
+async def test_generic_meal_line_does_not_double_a_single_meal_claim(tmp_path):
+    order = {"order_id": "LKO-1", "customer_id": "cus-1", "delivery_date": "2026-03-10",
+             "lines": [{"item": "chicken tagine", "kind": "meal", "price": "12.50", "qty": 1},
+                       {"item": "meal", "kind": "meal", "price": "12.50", "qty": 1}]}
+    w = World({"LK-1": ticket("LK-1", "LKO-1", "One meal (the chicken tagine) was missing from my box LKO-1. "
+                                               "12.50 please.")}, {"LKO-1": order})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-1", oid="LKO-1"))
+    assert out["status"] == "handled" and w.did("payments_refund")[0]["amount"] == 1250
+
+
+class ChannelWorld(World):
+    async def call(self, tool, args):
+        if tool == "teamchat_request_approval" and args["channel"].startswith("#"):
+            self.calls.append((tool + ":refused", dict(args)))
+            raise RuntimeError("teamchat_request_approval: channel_unknown")
+        return await super().call(tool, args)
+
+
+async def test_office_two_lunches_asks_approval_and_falls_back_to_bare_channel(tmp_path):
+    order = {"order_id": "LKO-6", "customer_id": "office-harbour", "delivery_date": "2026-03-10",
+             "lines": [{"item": "office lunch", "kind": "meal", "price": "9.50", "qty": 16},
+                       {"item": "delivery and packing", "kind": "fee", "price": "28.00", "qty": 1}]}
+    w = ChannelWorld({"LK-6": ticket("LK-6", "LKO-6", "Our office order LKO-6 was missing two lunches, 2 x 9.50.",
+                                     customer_id="office-harbour")}, {"LKO-6": order})
+    out = await app(w, tmp=tmp_path).handle(deliver("LK-6", oid="LKO-6"))
+    ap = w.did("teamchat_request_approval")
+    assert out["status"] == "deferred" and not w.did("payments_refund")
+    assert ap[0]["channel"] == "office-orders" and ap[0]["amount"] == 1900

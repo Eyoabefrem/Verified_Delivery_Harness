@@ -160,18 +160,21 @@ def _mentioned(lines, text):
     return hits
 
 
+GENERIC = {"meal", "item", "box", "lunch", "dinner", "dish", "food"}
 NUM_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "both": 2, "2": 2, "3": 3, "4": 4, "5": 5, "6": 6}
 
 
 def _claim_total(text, hits, line, price):
     """What the claim is worth: one meal at its price unless the customer says more than one
     (several meals named, 'two meals', or a stated sum that is a whole number of meals)."""
-    priced = [_price(h) for h in hits if _price(h)]
+    named = [h for h in hits if _norm(_name(h)) not in GENERIC]
+    priced = [_price(h) for h in named if _price(h)]
     if len(priced) > 1:
         return sum(priced)
     x = text.lower()
-    m = re.search(r"\b(two|three|four|five|six|both|[2-6])\s+(?:of\s+(?:the|my)\s+)?(?:[a-z]+\s+){0,2}?"
-                  r"(meals?|dinners?|items?|portions?|dishes|boxes)\b", x)
+    m = re.search(r"\b(two|three|four|five|six|both|[2-6])\s+(?:of\s+(?:the|my|our)\s+)?(?:[a-z]+\s+){0,2}?"
+                  r"(meals?|dinners?|lunch(?:es)?|items?|portions?|dish(?:es)?|boxes|salads?|soups?|curr(?:y|ies))\b", x) \
+        or re.search(r"\b([2-6])\s*(?:x|\u00d7)\s*(?:\u20ac|eur\s?)?\d", x)
     qty = NUM_WORDS.get(m.group(1), 1) if m else 1
     if qty == 1:
         for s in re.findall(r"(?:€|eur\s?)?(\d{1,3}[.,]\d{2})\b", x):
@@ -377,8 +380,16 @@ def _count(ctx, week, what):
 
 
 async def _approval(ctx, tid, channel, subject, amount, reason, plan):
-    r = await ctx.act("teamchat_request_approval", f"{tid}:approval:{channel}", channel=channel,
-                      subject=subject, amount=int(amount or 0), reason=reason)
+    try:
+        r = await ctx.act("teamchat_request_approval", f"{tid}:approval:{channel}", channel=channel,
+                          subject=subject, amount=int(amount or 0), reason=reason)
+    except Exception as e:  # noqa: BLE001
+        # channel_unknown changes nothing: the world may name channels without the '#'
+        if "channel_unknown" not in str(e) or not channel.startswith("#"):
+            raise
+        channel = channel.lstrip("#")
+        r = await ctx.act("teamchat_request_approval", f"{tid}:approval:{channel}", channel=channel,
+                          subject=subject, amount=int(amount or 0), reason=reason)
     aid = _g(_unwrap(r, "approval"), "approval_id", "id")
     plan = dict(plan, ticket_id=tid, channel=channel)
     if aid:
@@ -499,7 +510,7 @@ async def _ticket(ctx):
         lines = _lines(order)
         hit = _mentioned(lines, text)
         prices = {_price(x) for x in lines if _price(x)}
-        line = hit[0] if hit else (lines[0] if len(lines) == 1 or (lines and len(prices) == 1) else None)
+        line = next((h for h in hit if _norm(_name(h)) not in GENERIC), hit[0] if hit else None) if hit else (lines[0] if len(lines) == 1 or (lines and len(prices) == 1) else None)
         amount = _claim_total(text, hit, line, _price(line)) if line and _price(line) else None
         if kind == "spoiled" and not _has_photo(t, text):
             await _reply(ctx, tid, "We're sorry the meal wasn't right. Could you reply with a photo of it? "
@@ -508,7 +519,8 @@ async def _ticket(ctx):
             return _done(ctx, tid, "handled", "spoiled item without a photo: asked for one, no money moved (A2)")
         if not line or not amount:
             return await _hand_to_person(ctx, tid, f"{kind} item: could not tell which meal or its price")
-        meal = " and ".join(_name(h) for h in hit) if len(hit) > 1 else _name(line)
+        named = [h for h in hit if _norm(_name(h)) not in GENERIC]
+        meal = " and ".join(_name(h) for h in named) if len(named) > 1 else _name(named[0] if named else line)
         card = kind in ("missing", "allergen") or CHANGE_V2
         plan.update(action="refund" if card else "credit", amount=amount, meal=meal,
                     reason=f"{kind} item: {meal}")
