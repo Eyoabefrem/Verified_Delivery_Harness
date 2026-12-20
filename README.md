@@ -22,6 +22,7 @@ Two ways a product gets built:
 | [docs/MUTATION.md](docs/MUTATION.md) | The mutation record: 13 of 15 planted bugs caught |
 | [docs/CHECKS.md](docs/CHECKS.md) | Where the checks live, who writes them, which rules each covers, the gate's records |
 | [docs/DISCOVERY_TRACE.md](docs/DISCOVERY_TRACE.md) | A client answer traced to a rule, and a gap to a default, through the code to a graded ticket |
+| [provenance/](provenance) | Order and change-order texts as received, and the GitHub App's product repositories (commits, authors, issues) (`scripts/export_provenance.py`) |
 | [docs/LEDGER_SUMMARY.md](docs/LEDGER_SUMMARY.md) | Ledger and delivery totals per stage, per change order and per delivery (`scripts/ledger_summary.py`) |
 | [molds/](molds) | Every product's mold, with sources and marked defaults |
 

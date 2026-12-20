@@ -75,6 +75,7 @@ rules:
     shown_by: [LK-7, LK-8, LK-9, LK-25]
 
 change_order:   # larkspur-change-1, text as received at submit_order
+  source: "provenance/orders.md, section 'larkspur-change-1 · run 01a2902f-8a77-72a6-8a82-3860c92405cb' (orders.request_text, verbatim); not from discovery: no discovery answer sets these limits"
   text: >-
     Two changes from now: refunds for missing items over EUR 20 need Aoife's approval in #accounts (no approval
     was needed below EUR 300 before), and spoiled items with a photo are refunded to the card instead of credited.

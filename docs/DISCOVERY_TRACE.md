@@ -44,3 +44,22 @@ before"), rule **A3**, not by a guess.
 That default's reasoning became the app's default **D2** (cap a refund at what is left on the
 order). It was graded wrong when the app handed LK-12 to a person (run 01a28ffe) and right once
 the cap was in (run 01a2902f: "Refund 6.00 for the missing sides", payments showed EUR 4.00 left → refund EUR 4.00).
+
+## 4. The €20 missing-item approval rule came from the change order, not from discovery
+
+No discovery answer sets a €20 limit: in `conversations/*.json`, no answer contains "€20" or "EUR 20".
+The rule came from the change order (Sim Hours order `larkspur-change-1`), which arrived after the
+discovery conversation. Its text is now recorded as received:
+
+| Step | Evidence |
+|---|---|
+| Client's words | `provenance/orders.md`, section `larkspur-change-1 · run 01a2902f-8a77-72a6-8a82-3860c92405cb` (the same text in runs 01a28ef4, 01a28f5f and 01a28ffe): "refunds for missing items over €20 need Aoife's approval in #accounts (no approval was needed below €300 before)". Copied from the harness store's `orders.request_text` by `scripts/export_provenance.py` |
+| Mold (the scored app) | `products/larkspur_pantry/mold.yaml`, `change_order.rules` **C1**, "Missing-item refunds over EUR 20 (the claim's total) wait for approval in #accounts", with `source` pointing to that section |
+| Mold (the stage loop) | `molds/larkspur/c09f0eca.mold.v1.1.0.yaml`, rule R3, `source: 'request: refunds for missing items over €20 need Aoife''s approval in #accounts; …'`. `request:` is how the analyse stage cites order text, as opposed to a person's answer. The text it cites is the `larkspur-change-1 · run 01a28ef4…` section of `provenance/orders.md` |
+| Code | `products/larkspur_pantry/app.py`: `CONFIG["missing_approval_over_cents_v2"] = 2000` (line 45), applied in `_ticket` (line 599) once the change is live |
+| Tests | `test_multi_meal_missing_claim_over_20_needs_approval_after_change`, `test_single_meal_missing_after_change_still_refunds` |
+| Live (run 01a2902f, version 1.1.0) | `deliveries/01a2902f-….jsonl`: LK-21 → `refund EUR 37.50 waits for accounts approval` (deferred); LK-22 → `refund EUR 18.00 for missing meal` (under €20, handled). Both graded correct |
+
+The product is **Larkspur Pantry**, product id `larkspur-pantry-2484d8d9`, in scored run `01a2902f`.
+What discovery contributed was A1, the card refund at the meal's price (trace 1). The change order
+added the approval threshold on top of A1.

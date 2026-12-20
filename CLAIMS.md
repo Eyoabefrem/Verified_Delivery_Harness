@@ -31,6 +31,7 @@ shown in a scored run" says so.
 | C24 | An approval delivered twice is paid once | Run 01a2902f: approvals ap_1 (LK-6), ap_2 (LK-5), ap_3 (LK-21) each arrived twice; the refund is keyed `<ticket>:refund`, so the second webhook's act replays the first result; debrief exactly-once 312 of 312 | `deliveries/01a2902f-…jsonl` (`approval.decided` rows); `products/larkspur_pantry/app.py` (`_decided`, `_apply`) |
 | C25 | Every rule of the scored Larkspur app names its source (a quoted answer with its question number, the change order or the brief) and every default names the question that went unanswered, why we chose it, and the graded ticket that shows it | `products/larkspur_pantry/mold.yaml` (8 rules, 4 change-order rules, 10 defaults); worked traces answer → rule → code → ticket and gap → default → code → ticket | `docs/DISCOVERY_TRACE.md`; `conversations/01a2902f-….json`; `molds/README.md` (all molds, incl. the stage loop's own Larkspur molds) |
 | C26 | Every cost and time figure in RESULTS.md is a sum, count or percentile of the exported ledger and deliveries | `scripts/ledger_summary.py` → `docs/LEDGER_SUMMARY.md` (per stage, per order incl. change orders, per delivery and version) | `python scripts/ledger_summary.py` and compare with RESULTS.md, "Ledger totals" |
+| C27 | Every Larkspur release can be followed record by record to its ledger rows and commit. For a stage-loop release that continues to its issue, its routing choice and the GitHub App identity that created its repository (`vdh-harness-eyoab[bot]`). The €20 approval rule is tied to the client's change-order text, not to a discovery answer | `scripts/export_provenance.py` → `provenance/orders.md` (order and change-order texts, verbatim) and `provenance/larkspur-pantry-*.md` (product repo commits with full SHA and author, and issues); `harness/builder/github_app.py` (`ensure_repo`, `identity`, `open_issue`) | RELEASES.md, "Tracing a Friday release" (A: run 01a2902f 1.1.0 → ledger row 92 → `5a72a2d`, no App identity, disclosed; B: run 01a28ef4 1.0.0-hold → rows 81, 78, 77 → `ed25cf5` → issue #4 → `vdh-harness-eyoab[bot]`); docs/DISCOVERY_TRACE.md §4 |
 | C18 | The builder can build an app for a client it has never seen, from free model tiers | `pine-demo` 1.0.0 passed 16/16 on its first attempt (Gemini free tier) | `RELEASES.md` (#9); `ledger/builder-pine-demo.jsonl` |
 
 ## Recommendation to the client (Larkspur Pantry)
@@ -60,6 +61,12 @@ shown in a scored run" says so.
   (`products/larkspur_pantry/app.py`) and released **without the gate**; it was checked only by
   `tests/test_larkspur_app.py` (23 tests). Its rules came from discovery answers, the change order and,
   between runs, the Sim Hours debriefs and the live tickets read with the run's app token.
+- **That the scored Larkspur release was made under the GitHub App's identity.** Runs 01a28f5f,
+  01a28ffe and 01a2902f released from this repository (`repo_url` in their release records). Their
+  commits (`b7eb321`, `5a72a2d`, …) are the developer's, and they have no product repository or issue.
+  Only the stage loop's builds (Larkspur runs 01a28daa and 01a28ef4, and the `pine-demo` dry runs) were written by
+  `vdh-harness-eyoab[bot]` into repositories the App created; RELEASES.md, "Tracing a Friday release",
+  traces one of them.
 - **That every fix was a gated release.** In runs 01a28f5f, 01a28ffe and 01a2902f the live 1.0.0 was
   replaced in place with later commits (`cae0140`; `2ea6324` then `20cfa0a`; `5a72a2d`) and loaded by
   restarting the relay; the release records keep the commit each version was first released from.
